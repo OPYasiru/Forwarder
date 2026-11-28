@@ -1,78 +1,692 @@
 import os
 import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
 from aiohttp import web
-from telethon import TelegramClient, events
+from motor.motor_asyncio import AsyncIOMotorClient
+from telethon import TelegramClient, events, Button, functions, types
 
-# Render Environment Variables වලින් දත්ත ලබා ගැනීම (Code එකේ කිසිවක් නොපෙනේ)
+# ---------------- LOGGING ----------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s"
+)
+logger = logging.getLogger(__name__)
+
+# ---------------- ENVIRONMENT VARIABLES ----------------
 API_ID = int(os.environ.get("API_ID", 0))
 API_HASH = os.environ.get("API_HASH", "")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 DB_CHANNEL_ID = int(os.environ.get("DB_CHANNEL_ID", 0))
 VIP_CHANNEL_ID = int(os.environ.get("VIP_CHANNEL_ID", 0))
+ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
+MONGO_URI = os.environ.get("MONGO_URI", "")
+PORT = int(os.environ.get("PORT", 10000))
 
-client = TelegramClient("vip_forwarder_bot", API_ID, API_HASH)
+# ---------------- MONGODB SETUP ----------------
+mongo_client = AsyncIOMotorClient(MONGO_URI)
+db = mongo_client["vip_bot_db"]
+users_col = db["users"]
+settings_col = db["settings"]
+msg_map_col = db["msg_map"]
+del_queue_col = db["delete_queue"]
 
-# 1. Album (Media Group) එකක් DB Channel එකට ආ විට
-@client.on(events.Album(chats=DB_CHANNEL_ID))
-async def handle_album(event):
+# ---------------- DEFAULT TEXTS ----------------
+DEFAULT_VIP_TEXT = (
+    "**VIP Membership**\n"
+    "• Full access to all exclusive videos & photos\n"
+    "• Daily new uploads without ads\n"
+    "• Price: Rs. XXXX\n\n"
+    "**VIP සාමාජිකත්වය**\n"
+    "• සියලුම වීඩියෝ සහ ෆොටෝ සඳහා පූර්ණ ප්‍රවේශය\n"
+    "• දිනපතා අලුත් වීඩියෝ ඇතුළත් කෙරේ\n"
+    "• මිල: රු. XXXX"
+)
+
+DEFAULT_BANK_TEXT = (
+    "**Payment Details**\n"
+    "Bank: XXXX\n"
+    "Acc No: XXXXXXXX\n"
+    "Name: XXXX"
+)
+
+WELCOME_TEXT = (
+    "Welcome! Choose an option below to get started.\n"
+    "Have a question? Just send a message here.\n\n"
+    "Admin එක්ක Chat කරන්න msg එකක් දාන්න"
+)
+
+MAIN_BUTTONS = [
+    [Button.inline("💎 VIP Details", b"vip_details")],
+    [Button.inline("✅ Payment Proofs", b"payment_proofs")],
+    [Button.inline("💳 Request Payment Info", b"req_pay")]
+]
+
+# ---------------- TELETHON CLIENT ----------------
+bot = TelegramClient("bot_session", API_ID, API_HASH)
+
+# Album buffer for DB -> VIP auto-forwarding
+album_buffer = {}
+album_tasks = {}
+
+# Buffer for /setproofs
+proof_buffer = {}
+proof_tasks = {}
+
+
+# ---------------- HELPER FUNCTIONS ----------------
+async def get_setting(key, default=None):
+    doc = await settings_col.find_one({"_id": key})
+    return doc["value"] if doc and "value" in doc else default
+
+
+async def set_setting(key, value):
+    await settings_col.update_one(
+        {"_id": key},
+        {"$set": {"value": value}},
+        upsert=True
+    )
+
+
+async def schedule_delete(chat_id: int, message_ids: list, hours: int):
+    delete_at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    await del_queue_col.insert_one({
+        "chat_id": chat_id,
+        "message_ids": message_ids,
+        "delete_at": delete_at
+    })
+
+
+def format_user_link(user):
+    if not user:
+        return "User"
+    name = " ".join(filter(None, [getattr(user, "first_name", ""), getattr(user, "last_name", "")])).strip()
+    if not name:
+        name = "User"
+    safe_name = name.replace("[", "").replace("]", "")
+    return f"[{safe_name}](tg://user?id={user.id})"
+
+
+# ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
+async def process_db_album(grouped_id):
+    await asyncio.sleep(2.0)
+    messages = album_buffer.pop(grouped_id, [])
+    album_tasks.pop(grouped_id, None)
+    if not messages:
+        return
+
+    messages.sort(key=lambda m: m.id)
     try:
-        # Caption එක ඇත්නම් ලබා ගැනීම
-        caption = ""
-        for msg in event.messages:
-            if msg.text:
-                caption = msg.text
-                break
-
-        # Forward tag නොමැතිව Album එක ඒ ආකාරයෙන්ම VIP Channel එකට යැවීම
-        await client.send_file(
-            VIP_CHANNEL_ID,
-            file=event.messages,
-            caption=caption
-        )
+        files = [m.media for m in messages if m.media]
+        captions = [m.text or "" for m in messages if m.media]
+        if files:
+            await bot.send_file(
+                VIP_CHANNEL_ID,
+                files,
+                caption=captions,
+                parse_mode="md"
+            )
+            logger.info(f"Forwarded album ({len(files)} items) to VIP Channel.")
     except Exception as e:
-        print(f"[!] Album Copy Error: {e}", flush=True)
+        logger.error(f"Error forwarding album: {e}")
 
-# 2. තනි Video / Photo / Text එකක් DB Channel එකට ආ විට
-@client.on(events.NewMessage(chats=DB_CHANNEL_ID))
-async def handle_single_message(event):
-    # Album එකක කොටසක් නම් ඉහත handle_album මඟින් එය සිදු කරන නිසා skip කිරීම
-    if event.grouped_id:
+
+@bot.on(events.NewMessage(chats=DB_CHANNEL_ID))
+async def db_channel_handler(event):
+    msg = event.message
+    if msg.grouped_id:
+        gid = msg.grouped_id
+        album_buffer.setdefault(gid, []).append(msg)
+        if gid in album_tasks:
+            album_tasks[gid].cancel()
+        album_tasks[gid] = asyncio.create_task(process_db_album(gid))
         return
 
     try:
-        msg = event.message
         if msg.media:
-            # Forward tag නොමැතිව තනි media එක copy කිරීම
-            await client.send_file(
+            await bot.send_file(
                 VIP_CHANNEL_ID,
-                file=msg.media,
-                caption=msg.text or ""
+                msg.media,
+                caption=msg.text or "",
+                parse_mode="md"
             )
         elif msg.text:
-            await client.send_message(
+            await bot.send_message(
                 VIP_CHANNEL_ID,
-                message=msg.text
+                msg.text,
+                parse_mode="md"
             )
+        logger.info(f"Copied single post {msg.id} to VIP Channel.")
     except Exception as e:
-        print(f"[!] Single Message Copy Error: {e}", flush=True)
+        logger.error(f"Error copying post {msg.id}: {e}")
 
-# Render Free Web Service එක සඳහා Health Check Server එක
+
+# ---------------- 2. VIP CHANNEL MEMBER SYNC ----------------
+@bot.on(events.ChatAction(chats=VIP_CHANNEL_ID))
+async def vip_member_action(event):
+    try:
+        user_id = event.user_id
+        if not user_id or user_id == ADMIN_ID:
+            return
+
+        if event.user_joined or event.user_added:
+            await users_col.update_one(
+                {"_id": user_id},
+                {"$set": {"is_vip": True}},
+                upsert=True
+            )
+            logger.info(f"User {user_id} marked as VIP.")
+        elif event.user_left or event.user_kicked:
+            await users_col.update_one(
+                {"_id": user_id},
+                {"$set": {"is_vip": False}},
+                upsert=True
+            )
+            logger.info(f"User {user_id} removed from VIP.")
+    except Exception as e:
+        logger.error(f"ChatAction sync error: {e}")
+
+
+async def initial_vip_sync():
+    try:
+        count = 0
+        async for member in bot.iter_participants(VIP_CHANNEL_ID):
+            if not member.bot and member.id != ADMIN_ID:
+                await users_col.update_one(
+                    {"_id": member.id},
+                    {"$set": {"is_vip": True}},
+                    upsert=True
+                )
+                count += 1
+        logger.info(f"Initial VIP sync complete: {count} members synced.")
+    except Exception as e:
+        logger.warning(f"Initial VIP sync skipped/warning: {e}")
+
+
+# ---------------- 3. ADMIN COMMANDS ----------------
+async def save_proof_album(grouped_id):
+    await asyncio.sleep(1.5)
+    msgs = proof_buffer.pop(grouped_id, [])
+    proof_tasks.pop(grouped_id, None)
+    if not msgs:
+        return
+    msgs.sort(key=lambda m: m.id)
+    msg_ids = [m.id for m in msgs if m.photo or m.media]
+    if msg_ids:
+        await set_setting("proof_msg_ids", msg_ids)
+        await bot.send_message(ADMIN_ID, f"✅ Saved {len(msg_ids)} payment proof images!")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
+async def cmd_setvip(event):
+    text = event.pattern_match.group(1)
+    if not text and event.is_reply:
+        reply_msg = await event.get_reply_message()
+        text = reply_msg.text if reply_msg else None
+
+    if not text:
+        await event.reply("Reply to a message with `/setvip` or send `/setvip Your VIP text`")
+        return
+
+    await set_setting("vip_text", text.strip())
+    await event.reply("✅ VIP Details updated successfully!")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setbank(?:\s+([\s\S]+))?$"))
+async def cmd_setbank(event):
+    text = event.pattern_match.group(1)
+    if not text and event.is_reply:
+        reply_msg = await event.get_reply_message()
+        text = reply_msg.text if reply_msg else None
+
+    if not text:
+        await event.reply("Reply to a message with `/setbank` or send `/setbank Your bank details`")
+        return
+
+    await set_setting("bank_text", text.strip())
+    await event.reply("✅ Bank Details updated successfully!")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setproofs$"))
+async def cmd_setproofs(event):
+    if event.is_reply:
+        reply_msg = await event.get_reply_message()
+        if reply_msg and reply_msg.media:
+            if reply_msg.grouped_id:
+                # Fetch nearby messages in the same album
+                gid = reply_msg.grouped_id
+                album_ids = []
+                async for m in bot.iter_messages(ADMIN_ID, min_id=reply_msg.id - 10, max_id=reply_msg.id + 10):
+                    if m.grouped_id == gid and m.media:
+                        album_ids.append(m.id)
+                album_ids.sort()
+                await set_setting("proof_msg_ids", album_ids)
+                await event.reply(f"✅ Saved {len(album_ids)} payment proof images!")
+            else:
+                await set_setting("proof_msg_ids", [reply_msg.id])
+                await event.reply("✅ Saved 1 payment proof image!")
+            return
+
+    await event.reply(
+        "Send the payment proof image(s) with caption `/setproofs`, or reply `/setproofs` to an existing image/album."
+    )
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID))
+async def admin_media_proof_caption_handler(event):
+    msg = event.message
+    if not msg.media:
+        return
+
+    if msg.grouped_id:
+        gid = msg.grouped_id
+        if gid in proof_buffer or (msg.text and msg.text.strip().startswith("/setproofs")):
+            proof_buffer.setdefault(gid, []).append(msg)
+            if gid in proof_tasks:
+                proof_tasks[gid].cancel()
+            proof_tasks[gid] = asyncio.create_task(save_proof_album(gid))
+    elif msg.text and msg.text.strip().startswith("/setproofs"):
+        await set_setting("proof_msg_ids", [msg.id])
+        await event.reply("✅ Saved 1 payment proof image!")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
+async def cmd_settings(event):
+    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+    bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+    proof_ids = await get_setting("proof_msg_ids", [])
+    vip_count = await users_col.count_documents({"is_vip": True})
+
+    summary = (
+        f"⚙️ **Current Bot Settings**\n\n"
+        f"💎 **VIP Details:**\n{vip_text}\n\n"
+        f"🏦 **Bank Details:**\n{bank_text}\n\n"
+        f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
+        f"👥 **Tracked VIP Members:** {vip_count}"
+    )
+    await event.reply(summary, parse_mode="md")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/vipbroadcast(?:\s+([\s\S]+))?$"))
+async def cmd_vipbroadcast(event):
+    text = event.pattern_match.group(1)
+    if not text and event.is_reply:
+        reply_msg = await event.get_reply_message()
+        text = reply_msg.text if reply_msg else None
+
+    if not text:
+        await event.reply("Usage: `/vipbroadcast Your message or new VIP link`")
+        return
+
+    status_msg = await event.reply("⏳ Sending broadcast to VIP members...")
+    sent = 0
+    failed = 0
+
+    async for user_doc in users_col.find({"is_vip": True}):
+        uid = user_doc["_id"]
+        try:
+            await bot.send_message(uid, text.strip(), parse_mode="md")
+            sent += 1
+            await asyncio.sleep(0.05)
+        except Exception:
+            failed += 1
+
+    await status_msg.edit(f"✅ **VIP Broadcast Complete**\n• Sent: {sent}\n• Failed/Blocked: {failed}")
+
+
+# ---------------- 4. USER /start & INLINE BUTTON CALLBACKS ----------------
+@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private and e.pattern_match is None))
+async def start_command_check(event):
+    if not event.text or event.text.strip().split()[0] != "/start":
+        return
+
+    sender = await event.get_sender()
+    if sender and sender.id != ADMIN_ID:
+        await users_col.update_one(
+            {"_id": sender.id},
+            {"$set": {"name": getattr(sender, "first_name", "User")}},
+            upsert=True
+        )
+
+    await event.respond(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
+    raise events.StopPropagation
+
+
+@bot.on(events.CallbackQuery)
+async def callback_handler(event):
+    data = event.data.decode("utf-8")
+    user_id = event.sender_id
+    sender = await event.get_sender()
+
+    # ---- USER BUTTONS ----
+    if data == "main_menu":
+        await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
+
+    elif data == "vip_details":
+        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+        btns = [
+            [Button.inline("💳 Request Payment Info", b"req_pay")],
+            [Button.inline("🔙 Back", b"main_menu")]
+        ]
+        await event.edit(vip_text, buttons=btns, parse_mode="md")
+
+    elif data == "payment_proofs":
+        proof_ids = await get_setting("proof_msg_ids", [])
+        if not proof_ids:
+            await event.answer("No payment proofs available right now.", alert=True)
+            return
+
+        await event.answer()
+        try:
+            proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
+            files = [m.media for m in proof_msgs if m and m.media]
+            if not files:
+                await bot.send_message(user_id, "No payment proofs available right now.")
+                return
+
+            sent_msgs = await bot.send_file(
+                user_id,
+                files,
+                noforwards=True
+            )
+            if not isinstance(sent_msgs, list):
+                sent_msgs = [sent_msgs]
+
+            sent_ids = [m.id for m in sent_msgs]
+            await schedule_delete(user_id, sent_ids, hours=3)
+        except Exception as e:
+            logger.error(f"Error sending payment proofs: {e}")
+
+    elif data == "req_pay":
+        req_text = (
+            "Request sent! Admin will send payment details shortly.\n"
+            "ඉල්ලීම යොමු කළා! Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත."
+        )
+        await event.edit(req_text, buttons=[[Button.inline("🔙 Back", b"main_menu")]])
+
+        user_link = format_user_link(sender)
+        username_str = f" (`@{sender.username}`)" if getattr(sender, "username", None) else ""
+        admin_notif = f"🔔 **New Payment Request**\n👤 User: {user_link}{username_str}"
+        admin_btns = [
+            [
+                Button.inline("✅ Send Payment Details", f"approve_pay_{user_id}".encode()),
+                Button.inline("❌ Ignore", f"ignore_pay_{user_id}".encode())
+            ]
+        ]
+        await bot.send_message(ADMIN_ID, admin_notif, buttons=admin_btns, parse_mode="md")
+
+    # ---- ADMIN APPROVAL BUTTONS ----
+    elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
+        target_id = int(data.split("_")[-1])
+        bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+        full_bank_msg = (
+            f"{bank_text}\n\n"
+            "Send the payment slip photo or PDF here after paying.\n"
+            "Payment එක කරලා slip එක (photo/PDF) එවන්න."
+        )
+        try:
+            sent_bank = await bot.send_message(
+                target_id,
+                full_bank_msg,
+                parse_mode="md",
+                noforwards=True
+            )
+            await schedule_delete(target_id, [sent_bank.id], hours=24)
+            await users_col.update_one(
+                {"_id": target_id},
+                {"$set": {"awaiting_slip": True, "slip_confirmed": False}},
+                upsert=True
+            )
+
+            target_entity = await bot.get_entity(target_id)
+            target_link = format_user_link(target_entity)
+            await event.edit(f"✅ Payment Details Sent to {target_link}", parse_mode="md")
+        except Exception as e:
+            await event.answer(f"Failed to send: {e}", alert=True)
+
+    elif data.startswith("ignore_pay_") and user_id == ADMIN_ID:
+        target_id = int(data.split("_")[-1])
+        try:
+            target_entity = await bot.get_entity(target_id)
+            target_link = format_user_link(target_entity)
+        except Exception:
+            target_link = "User"
+        await event.edit(f"❌ Ignored request from {target_link}", parse_mode="md")
+
+    elif data.startswith("send_vip_") and user_id == ADMIN_ID:
+        target_id = int(data.split("_")[-1])
+        try:
+            expire_ts = int((datetime.now(timezone.utc) + timedelta(hours=24)).timestamp())
+            invite = await bot(functions.messages.ExportChatInviteRequest(
+                peer=VIP_CHANNEL_ID,
+                expire_date=expire_ts,
+                usage_limit=1
+            ))
+            invite_link = invite.link
+
+            await bot.send_message(
+                target_id,
+                f"Payment confirmed!\n{invite_link}",
+                link_preview=False
+            )
+            await users_col.update_one(
+                {"_id": target_id},
+                {"$set": {"awaiting_slip": False, "is_vip": True}},
+                upsert=True
+            )
+
+            target_entity = await bot.get_entity(target_id)
+            target_link = format_user_link(target_entity)
+            await event.edit(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
+        except Exception as e:
+            logger.error(f"Error creating/sending VIP link: {e}")
+            await event.answer(f"Error creating invite link: {e}", alert=True)
+
+
+# ---------------- 5. LIVEGRAM DIRECT MESSAGE & SLIP ROUTING ----------------
+@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
+async def private_message_router(event):
+    sender = await event.get_sender()
+    if not sender:
+        return
+
+    # ---- A. ADMIN REPLYING TO A USER ----
+    if sender.id == ADMIN_ID:
+        if event.text and event.text.startswith("/"):
+            return
+
+        if event.is_reply:
+            replied = await event.get_reply_message()
+            if replied:
+                mapping = await msg_map_col.find_one({"admin_msg_id": replied.id})
+                if mapping:
+                    target_uid = mapping["user_id"]
+                    try:
+                        if event.media:
+                            await bot.send_file(
+                                target_uid,
+                                event.media,
+                                caption=event.text or "",
+                                parse_mode="md"
+                            )
+                        elif event.text:
+                            await bot.send_message(
+                                target_uid,
+                                event.text,
+                                parse_mode="md"
+                            )
+                    except Exception as e:
+                        await event.reply(f"⚠️ Could not deliver reply: {e}")
+        return
+
+    # ---- B. USER SENDING MESSAGE / SLIP TO BOT ----
+    user_id = sender.id
+    user_doc = await users_col.find_one({"_id": user_id}) or {}
+    awaiting_slip = user_doc.get("awaiting_slip", False)
+
+    # Check if message contains a photo or PDF document
+    is_pdf = False
+    if event.document:
+        mime = getattr(event.document, "mime_type", "") or ""
+        if "pdf" in mime.lower():
+            is_pdf = True
+
+    is_slip_file = bool(awaiting_slip and (event.photo or is_pdf))
+
+    # Forward message to Admin (Livegram style)
+    try:
+        fwd_msg = await bot.forward_messages(ADMIN_ID, event.message)
+        if isinstance(fwd_msg, list):
+            fwd_msg = fwd_msg[0]
+
+        await msg_map_col.insert_one({
+            "admin_msg_id": fwd_msg.id,
+            "user_id": user_id,
+            "created_at": datetime.now(timezone.utc)
+        })
+    except Exception as e:
+        # Fallback if user has strict privacy or forward fails
+        user_link = format_user_link(sender)
+        if event.media:
+            sent_fallback = await bot.send_file(
+                ADMIN_ID,
+                event.media,
+                caption=f"📩 **From {user_link}**\n{event.text or ''}",
+                parse_mode="md"
+            )
+        else:
+            sent_fallback = await bot.send_message(
+                ADMIN_ID,
+                f"📩 **From {user_link}:**\n{event.text or ''}",
+                parse_mode="md"
+            )
+        await msg_map_col.insert_one({
+            "admin_msg_id": sent_fallback.id,
+            "user_id": user_id,
+            "created_at": datetime.now(timezone.utc)
+        })
+
+    # If user sent a payment slip (Photo or PDF) after requesting bank details
+    if is_slip_file:
+        user_link = format_user_link(sender)
+        slip_action = await bot.send_message(
+            ADMIN_ID,
+            f"🧾 **Payment Slip — {user_link}**",
+            buttons=[[Button.inline("🎟️ Send VIP Invite Link", f"send_vip_{user_id}".encode())]],
+            parse_mode="md"
+        )
+        await msg_map_col.insert_one({
+            "admin_msg_id": slip_action.id,
+            "user_id": user_id,
+            "created_at": datetime.now(timezone.utc)
+        })
+
+        if not user_doc.get("slip_confirmed", False):
+            await event.respond(
+                "Slip received! We'll verify and send your VIP link soon.\n"
+                "Slip එක ලැබුණා! Check කරපු ගමන් VIP link එක එවන්නම්."
+            )
+            await users_col.update_one(
+                {"_id": user_id},
+                {"$set": {"slip_confirmed": True}},
+                upsert=True
+            )
+        return
+
+    # First normal message auto-reply (resets after 12 hours of inactivity)
+    now = datetime.now(timezone.utc)
+    last_reply = user_doc.get("last_auto_reply")
+    if last_reply and last_reply.tzinfo is None:
+        last_reply = last_reply.replace(tzinfo=timezone.utc)
+
+    if not last_reply or (now - last_reply) > timedelta(hours=12):
+        await event.respond(
+            "Message received! Admin will reply to you shortly.\n\n"
+            "පණිවිඩය ලැබුණා! Admin ඉක්මනින් reply කරයි."
+        )
+        await users_col.update_one(
+            {"_id": user_id},
+            {"$set": {"last_auto_reply": now}},
+            upsert=True
+        )
+
+
+# ---------------- 6. BACKGROUND SILENT AUTO-DELETE WORKER ----------------
+async def auto_delete_worker():
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            cursor = del_queue_col.find({"delete_at": {"$lte": now}})
+            async for task in cursor:
+                chat_id = task["chat_id"]
+                msg_ids = task["message_ids"]
+                try:
+                    await bot.delete_messages(chat_id, msg_ids)
+                except Exception as e:
+                    logger.warning(f"Silent delete skipped for {chat_id}: {e}")
+                await del_queue_col.delete_one({"_id": task["_id"]})
+        except Exception as e:
+            logger.error(f"Auto-delete worker error: {e}")
+
+        await asyncio.sleep(30)
+
+
+# ---------------- 7. BOT COMMAND MENUS & WEB SERVER ----------------
+async def setup_bot_commands():
+    try:
+        # Normal users see ONLY /start
+        await bot(functions.bots.SetBotCommandsRequest(
+            scope=types.BotCommandScopeDefault(),
+            lang_code="",
+            commands=[
+                types.BotCommand(command="start", description="Open Main Menu")
+            ]
+        ))
+
+        # Admin sees all management commands
+        admin_peer = await bot.get_input_entity(ADMIN_ID)
+        await bot(functions.bots.SetBotCommandsRequest(
+            scope=types.BotCommandScopePeer(peer=admin_peer),
+            lang_code="",
+            commands=[
+                types.BotCommand(command="start", description="Open Main Menu"),
+                types.BotCommand(command="setvip", description="Update VIP Details"),
+                types.BotCommand(command="setbank", description="Update Bank Details"),
+                types.BotCommand(command="setproofs", description="Update Payment Proof Images"),
+                types.BotCommand(command="settings", description="View Saved Settings"),
+                types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
+            ]
+        ))
+        logger.info("Bot command menus configured successfully.")
+    except Exception as e:
+        logger.warning(f"Command menu setup warning: {e}")
+
+
 async def health_check(request):
-    return web.Response(text="VIP Auto-Forwarder Bot is Running!")
+    return web.Response(text="Bot is running 24/7!")
 
-async def main():
+
+async def start_web_server():
     app = web.Application()
     app.router.add_get("/", health_check)
     runner = web.AppRunner(app)
     await runner.setup()
-
-    port = int(os.environ.get("PORT", 10000))
-    site = web.TCPSite(runner, "0.0.0.0", port)
+    site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
+    logger.info(f"Health check server listening on port {PORT}")
 
-    await client.start(bot_token=BOT_TOKEN)
-    print("Bot is online and listening to DB Channel...", flush=True)
-    await client.run_until_disconnected()
+
+async def main():
+    await start_web_server()
+    await bot.start(bot_token=BOT_TOKEN)
+    logger.info("Bot connected to Telegram!")
+
+    await setup_bot_commands()
+    await initial_vip_sync()
+    asyncio.create_task(auto_delete_worker())
+
+    await bot.run_until_disconnected()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
