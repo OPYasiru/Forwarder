@@ -68,9 +68,10 @@ bot = TelegramClient("bot_session", API_ID, API_HASH)
 album_buffer = {}
 album_tasks = {}
 
-# Buffer for /setproofs
-proof_buffer = {}
-proof_tasks = {}
+# State & buffer for /setproofs
+awaiting_proofs = False
+proof_collect_list = []
+proof_collect_task = None
 
 
 # ---------------- HELPER FUNCTIONS ----------------
@@ -108,7 +109,7 @@ def format_user_link(user):
 
 # ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
 async def process_db_album(grouped_id):
-    await asyncio.sleep(2.0)
+    await asyncio.sleep(2.5)
     messages = album_buffer.pop(grouped_id, [])
     album_tasks.pop(grouped_id, None)
     if not messages:
@@ -203,17 +204,23 @@ async def initial_vip_sync():
 
 
 # ---------------- 3. ADMIN COMMANDS ----------------
-async def save_proof_album(grouped_id):
-    await asyncio.sleep(1.5)
-    msgs = proof_buffer.pop(grouped_id, [])
-    proof_tasks.pop(grouped_id, None)
-    if not msgs:
+async def finalize_proof_save():
+    global awaiting_proofs, proof_collect_list, proof_collect_task
+    await asyncio.sleep(3.0)
+    awaiting_proofs = False
+    proof_collect_task = None
+
+    if not proof_collect_list:
         return
-    msgs.sort(key=lambda m: m.id)
-    msg_ids = [m.id for m in msgs if m.photo or m.media]
-    if msg_ids:
-        await set_setting("proof_msg_ids", msg_ids)
-        await bot.send_message(ADMIN_ID, f"✅ Saved {len(msg_ids)} payment proof images!")
+
+    proof_collect_list.sort(key=lambda m: m.id)
+    # Telegram allows max 10 items in one media group
+    selected_msgs = proof_collect_list[:10]
+    msg_ids = [m.id for m in selected_msgs]
+    proof_collect_list = []
+
+    await set_setting("proof_msg_ids", msg_ids)
+    await bot.send_message(ADMIN_ID, f"✅ Saved {len(msg_ids)} payment proof images!")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
@@ -248,44 +255,14 @@ async def cmd_setbank(event):
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setproofs$"))
 async def cmd_setproofs(event):
-    if event.is_reply:
-        reply_msg = await event.get_reply_message()
-        if reply_msg and reply_msg.media:
-            if reply_msg.grouped_id:
-                gid = reply_msg.grouped_id
-                album_ids = []
-                async for m in bot.iter_messages(ADMIN_ID, min_id=reply_msg.id - 10, max_id=reply_msg.id + 10):
-                    if m.grouped_id == gid and m.media:
-                        album_ids.append(m.id)
-                album_ids.sort()
-                await set_setting("proof_msg_ids", album_ids)
-                await event.reply(f"✅ Saved {len(album_ids)} payment proof images!")
-            else:
-                await set_setting("proof_msg_ids", [reply_msg.id])
-                await event.reply("✅ Saved 1 payment proof image!")
-            return
+    global awaiting_proofs, proof_collect_list, proof_collect_task
+    if proof_collect_task:
+        proof_collect_task.cancel()
+        proof_collect_task = None
 
-    await event.reply(
-        "Send the payment proof image(s) with caption `/setproofs`, or reply `/setproofs` to an existing image/album."
-    )
-
-
-@bot.on(events.NewMessage(from_users=ADMIN_ID))
-async def admin_media_proof_caption_handler(event):
-    msg = event.message
-    if not msg.media:
-        return
-
-    if msg.grouped_id:
-        gid = msg.grouped_id
-        if gid in proof_buffer or (msg.text and msg.text.strip().startswith("/setproofs")):
-            proof_buffer.setdefault(gid, []).append(msg)
-            if gid in proof_tasks:
-                proof_tasks[gid].cancel()
-            proof_tasks[gid] = asyncio.create_task(save_proof_album(gid))
-    elif msg.text and msg.text.strip().startswith("/setproofs"):
-        await set_setting("proof_msg_ids", [msg.id])
-        await event.reply("✅ Saved 1 payment proof image!")
+    proof_collect_list = []
+    awaiting_proofs = True
+    await event.reply("📸 දැන් Payment Proof photos ටික (උපරිම 10ක්) chat එකට එවන්න.")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
@@ -333,7 +310,7 @@ async def cmd_vipbroadcast(event):
 
 
 # ---------------- 4. USER /start & INLINE BUTTON CALLBACKS ----------------
-@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private and e.pattern_match is None))
+@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def start_command_check(event):
     if not event.text or event.text.strip().split()[0] != "/start":
         return
@@ -489,13 +466,22 @@ async def callback_handler(event):
 # ---------------- 5. LIVEGRAM DIRECT MESSAGE & SLIP ROUTING ----------------
 @bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def private_message_router(event):
+    global awaiting_proofs, proof_collect_list, proof_collect_task
     sender = await event.get_sender()
     if not sender:
         return
 
-    # ---- A. ADMIN REPLYING TO A USER ----
+    # ---- A. ADMIN SENDING PROOFS OR REPLYING TO A USER ----
     if sender.id == ADMIN_ID:
         if event.text and event.text.startswith("/"):
+            return
+
+        # Collect photos automatically after /setproofs
+        if awaiting_proofs and event.media and not event.is_reply:
+            proof_collect_list.append(event.message)
+            if proof_collect_task:
+                proof_collect_task.cancel()
+            proof_collect_task = asyncio.create_task(finalize_proof_save())
             return
 
         if event.is_reply:
