@@ -1,3 +1,5 @@
 telethon
 cryptg
 aiohttp
+motor
+dnspython
