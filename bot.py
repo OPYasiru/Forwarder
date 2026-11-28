@@ -51,9 +51,8 @@ DEFAULT_BANK_TEXT = (
 )
 
 WELCOME_TEXT = (
-    "Welcome! Choose an option below to get started.\n"
-    "Have a question? Just send a message here.\n\n"
-    "Admin එක්ක Chat කරන්න msg එකක් දාන්න"
+    "**Choose an option below to get started.**\n\n"
+    "**Admin එක්ක Chat කරන්න msg එකක් දාන්න**"
 )
 
 MAIN_BUTTONS = [
@@ -421,8 +420,7 @@ async def callback_handler(event):
         bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
         full_bank_msg = (
             f"{bank_text}\n\n"
-            "Send the payment slip photo or PDF here after paying.\n"
-            "Payment එක කරලා slip එක (photo/PDF) එවන්න."
+            "**Payment එක කරලා slip එක (photo/PDF) එවන්න.**"
         )
         try:
             sent_bank = await bot.send_message(
