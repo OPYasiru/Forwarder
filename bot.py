@@ -252,7 +252,6 @@ async def cmd_setproofs(event):
         reply_msg = await event.get_reply_message()
         if reply_msg and reply_msg.media:
             if reply_msg.grouped_id:
-                # Fetch nearby messages in the same album
                 gid = reply_msg.grouped_id
                 album_ids = []
                 async for m in bot.iter_messages(ADMIN_ID, min_id=reply_msg.id - 10, max_id=reply_msg.id + 10):
@@ -404,8 +403,7 @@ async def callback_handler(event):
         await event.edit(req_text, buttons=[[Button.inline("🔙 Back", b"main_menu")]])
 
         user_link = format_user_link(sender)
-        username_str = f" (`@{sender.username}`)" if getattr(sender, "username", None) else ""
-        admin_notif = f"🔔 **New Payment Request**\n👤 User: {user_link}{username_str}"
+        admin_notif = f"🔔 **New Payment Request**\n👤 User: {user_link}"
         admin_btns = [
             [
                 Button.inline("✅ Send Payment Details", f"approve_pay_{user_id}".encode()),
@@ -454,11 +452,20 @@ async def callback_handler(event):
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
+            target_entity = await bot.get_entity(target_id)
+            target_link = format_user_link(target_entity)
+
+            raw_name = " ".join(
+                filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
+            ).strip()
+            link_title = (raw_name or f"User_{target_id}")[:32]
+
             expire_ts = int((datetime.now(timezone.utc) + timedelta(hours=24)).timestamp())
             invite = await bot(functions.messages.ExportChatInviteRequest(
                 peer=VIP_CHANNEL_ID,
                 expire_date=expire_ts,
-                usage_limit=1
+                usage_limit=1,
+                title=link_title
             ))
             invite_link = invite.link
 
@@ -473,8 +480,6 @@ async def callback_handler(event):
                 upsert=True
             )
 
-            target_entity = await bot.get_entity(target_id)
-            target_link = format_user_link(target_entity)
             await event.edit(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
@@ -522,7 +527,6 @@ async def private_message_router(event):
     user_doc = await users_col.find_one({"_id": user_id}) or {}
     awaiting_slip = user_doc.get("awaiting_slip", False)
 
-    # Check if message contains a photo or PDF document
     is_pdf = False
     if event.document:
         mime = getattr(event.document, "mime_type", "") or ""
@@ -542,8 +546,7 @@ async def private_message_router(event):
             "user_id": user_id,
             "created_at": datetime.now(timezone.utc)
         })
-    except Exception as e:
-        # Fallback if user has strict privacy or forward fails
+    except Exception:
         user_link = format_user_link(sender)
         if event.media:
             sent_fallback = await bot.send_file(
