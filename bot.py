@@ -61,7 +61,7 @@ DEFAULT_BANK_TEXT = (
 )
 
 # 5. Text appended below Bank Details when sent to user
-BANK_SLIP_INSTRUCTION = "⭕ Payment එක කරලා slip එක (Photo/PDF) එවන්න. ⭕"
+BANK_SLIP_INSTRUCTION = "Payment එක කරලා slip එක (Photo/PDF) එවන්න. ⭕"
 
 # 6. Message shown under Payment Proofs Album
 PROOFS_FOOTER_TEXT = "මෙතන Proofs ටිකයි තියෙන්නෙ...\nවැඩි විස්තර දැනගන්න msg එකක් දාන්න..💌 "
@@ -69,8 +69,8 @@ NO_PROOFS_ALERT_TEXT = "No payment proofs available right now."
 
 # 7. Reply shown after user clicks 'Request Bank Details'
 REQUEST_SENT_TEXT = (
-    "**Request sent!** 📢\n"
-    "Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත."
+    "**Request sent!** 🚀\n"
+    "Admin ඉක්මනට Payment details දාවි.."
 )
 
 # 8. Auto-reply when user sends their first normal message
