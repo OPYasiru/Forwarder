@@ -174,6 +174,17 @@ async def send_vip_invite_to_user(target_id: int):
     return target_link
 
 
+async def delete_proof_album_ids(user_id: int, ids_part: str):
+    if not ids_part:
+        return
+    try:
+        album_ids = [int(x) for x in ids_part.split(",") if x.isdigit()]
+        if album_ids:
+            await bot.delete_messages(user_id, album_ids)
+    except Exception as e:
+        logger.warning(f"Could not delete proof album messages: {e}")
+
+
 # ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
 async def process_db_album(grouped_id):
     await asyncio.sleep(2.5)
@@ -503,7 +514,6 @@ async def callback_handler(event):
                     if isinstance(u, types.UpdateMessageID)
                 ]
 
-            # Delete old menu message & send clean footer bar with Back button
             try:
                 await event.delete()
             except Exception:
@@ -511,7 +521,7 @@ async def callback_handler(event):
 
             ids_str = ",".join(map(str, sent_ids))
             footer_btns = [
-                [Button.inline("💳 Request Bank Details", b"req_pay")],
+                [Button.inline("💳 Request Bank Details", f"req_pay_proofs_{ids_str}".encode())],
                 [Button.inline("🔙 Back", f"back_proofs_{ids_str}".encode())]
             ]
             footer_msg = await bot.send_message(
@@ -527,16 +537,14 @@ async def callback_handler(event):
 
     elif data.startswith("back_proofs_"):
         ids_part = data.replace("back_proofs_", "", 1)
-        if ids_part:
-            try:
-                album_ids = [int(x) for x in ids_part.split(",") if x.isdigit()]
-                if album_ids:
-                    await bot.delete_messages(user_id, album_ids)
-            except Exception as e:
-                logger.warning(f"Could not delete proof album on back: {e}")
+        await delete_proof_album_ids(user_id, ids_part)
         await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
 
-    elif data == "req_pay":
+    elif data == "req_pay" or data.startswith("req_pay_proofs_"):
+        if data.startswith("req_pay_proofs_"):
+            ids_part = data.replace("req_pay_proofs_", "", 1)
+            await delete_proof_album_ids(user_id, ids_part)
+
         req_text = (
             "Request sent! Admin will send payment details shortly.\n"
             "ඉල්ලීම යොමු කළා! Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත."
