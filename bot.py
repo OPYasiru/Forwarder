@@ -30,6 +30,7 @@ users_col = db["users"]
 settings_col = db["settings"]
 msg_map_col = db["msg_map"]
 del_queue_col = db["delete_queue"]
+reminder_col = db["payment_reminders"]
 
 # ---------------- DEFAULT TEXTS ----------------
 DEFAULT_VIP_TEXT = (
@@ -97,6 +98,19 @@ async def schedule_delete(chat_id: int, message_ids: list, hours: int):
     })
 
 
+async def schedule_payment_reminder(user_id: int, hours: int = 24):
+    remind_at = datetime.now(timezone.utc) + timedelta(hours=hours)
+    await reminder_col.update_one(
+        {"_id": user_id},
+        {"$set": {"remind_at": remind_at, "sent": False}},
+        upsert=True
+    )
+
+
+async def cancel_payment_reminder(user_id: int):
+    await reminder_col.delete_one({"_id": user_id})
+
+
 def format_user_link(user):
     if not user:
         return "User"
@@ -105,6 +119,59 @@ def format_user_link(user):
         name = "User"
     safe_name = name.replace("[", "").replace("]", "")
     return f"[{safe_name}](tg://user?id={user.id})"
+
+
+async def send_bank_details_to_user(target_id: int):
+    bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+    full_bank_msg = (
+        f"{bank_text}\n\n"
+        "**Payment එක කරලා slip එක (photo/PDF) එවන්න.**"
+    )
+    sent_bank = await bot.send_message(
+        target_id,
+        full_bank_msg,
+        parse_mode="md",
+        noforwards=True
+    )
+    await schedule_delete(target_id, [sent_bank.id], hours=24)
+    await schedule_payment_reminder(target_id, hours=24)
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {"awaiting_slip": True, "slip_confirmed": False}},
+        upsert=True
+    )
+
+
+async def send_vip_invite_to_user(target_id: int):
+    target_entity = await bot.get_entity(target_id)
+    target_link = format_user_link(target_entity)
+
+    raw_name = " ".join(
+        filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
+    ).strip()
+    link_title = (raw_name or f"User_{target_id}")[:32]
+
+    expire_ts = int((datetime.now(timezone.utc) + timedelta(hours=24)).timestamp())
+    invite = await bot(functions.messages.ExportChatInviteRequest(
+        peer=VIP_CHANNEL_ID,
+        expire_date=expire_ts,
+        usage_limit=1,
+        title=link_title
+    ))
+    invite_link = invite.link
+
+    await bot.send_message(
+        target_id,
+        f"Payment confirmed!\n{invite_link}",
+        link_preview=False
+    )
+    await cancel_payment_reminder(target_id)
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {"awaiting_slip": False, "is_vip": True}},
+        upsert=True
+    )
+    return target_link
 
 
 # ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
@@ -170,9 +237,10 @@ async def vip_member_action(event):
             return
 
         if event.user_joined or event.user_added:
+            await cancel_payment_reminder(user_id)
             await users_col.update_one(
                 {"_id": user_id},
-                {"$set": {"is_vip": True}},
+                {"$set": {"is_vip": True, "awaiting_slip": False}},
                 upsert=True
             )
             logger.info(f"User {user_id} marked as VIP.")
@@ -214,7 +282,6 @@ async def finalize_proof_save():
         return
 
     proof_collect_list.sort(key=lambda m: m.id)
-    # Telegram allows max 10 items in one media group
     selected_msgs = proof_collect_list[:10]
     msg_ids = [m.id for m in selected_msgs]
     proof_collect_list = []
@@ -263,6 +330,48 @@ async def cmd_setproofs(event):
     proof_collect_list = []
     awaiting_proofs = True
     await event.reply("📸 දැන් Payment Proof photos ටික (උපරිම 10ක්) chat එකට එවන්න.")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendbank$"))
+async def cmd_sendbank(event):
+    if not event.is_reply:
+        await event.reply("⚠️ User ගේ message එකකට Reply කරලා `/sendbank` යවන්න.")
+        return
+
+    replied = await event.get_reply_message()
+    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
+    if not mapping:
+        await event.reply("⚠️ User හඳුනාගත නොහැක. User එවපු message එකකට reply කරන්න.")
+        return
+
+    target_id = mapping["user_id"]
+    try:
+        await send_bank_details_to_user(target_id)
+        target_entity = await bot.get_entity(target_id)
+        target_link = format_user_link(target_entity)
+        await event.reply(f"✅ Bank Details Sent to {target_link}", parse_mode="md")
+    except Exception as e:
+        await event.reply(f"⚠️ Failed to send bank details: {e}")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendlink$"))
+async def cmd_sendlink(event):
+    if not event.is_reply:
+        await event.reply("⚠️ User ගේ message එකකට Reply කරලා `/sendlink` යවන්න.")
+        return
+
+    replied = await event.get_reply_message()
+    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
+    if not mapping:
+        await event.reply("⚠️ User හඳුනාගත නොහැක. User එවපු message එකකට reply කරන්න.")
+        return
+
+    target_id = mapping["user_id"]
+    try:
+        target_link = await send_vip_invite_to_user(target_id)
+        await event.reply(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
+    except Exception as e:
+        await event.reply(f"⚠️ Error creating/sending VIP link: {e}")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
@@ -387,30 +496,18 @@ async def callback_handler(event):
                 Button.inline("❌ Ignore", f"ignore_pay_{user_id}".encode())
             ]
         ]
-        await bot.send_message(ADMIN_ID, admin_notif, buttons=admin_btns, parse_mode="md")
+        admin_msg = await bot.send_message(ADMIN_ID, admin_notif, buttons=admin_btns, parse_mode="md")
+        await msg_map_col.insert_one({
+            "admin_msg_id": admin_msg.id,
+            "user_id": user_id,
+            "created_at": datetime.now(timezone.utc)
+        })
 
     # ---- ADMIN APPROVAL BUTTONS ----
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
-        bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
-        full_bank_msg = (
-            f"{bank_text}\n\n"
-            "**Payment එක කරලා slip එක (photo/PDF) එවන්න.**"
-        )
         try:
-            sent_bank = await bot.send_message(
-                target_id,
-                full_bank_msg,
-                parse_mode="md",
-                noforwards=True
-            )
-            await schedule_delete(target_id, [sent_bank.id], hours=24)
-            await users_col.update_one(
-                {"_id": target_id},
-                {"$set": {"awaiting_slip": True, "slip_confirmed": False}},
-                upsert=True
-            )
-
+            await send_bank_details_to_user(target_id)
             target_entity = await bot.get_entity(target_id)
             target_link = format_user_link(target_entity)
             await event.edit(f"✅ Payment Details Sent to {target_link}", parse_mode="md")
@@ -429,34 +526,7 @@ async def callback_handler(event):
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
-            target_entity = await bot.get_entity(target_id)
-            target_link = format_user_link(target_entity)
-
-            raw_name = " ".join(
-                filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
-            ).strip()
-            link_title = (raw_name or f"User_{target_id}")[:32]
-
-            expire_ts = int((datetime.now(timezone.utc) + timedelta(hours=24)).timestamp())
-            invite = await bot(functions.messages.ExportChatInviteRequest(
-                peer=VIP_CHANNEL_ID,
-                expire_date=expire_ts,
-                usage_limit=1,
-                title=link_title
-            ))
-            invite_link = invite.link
-
-            await bot.send_message(
-                target_id,
-                f"Payment confirmed!\n{invite_link}",
-                link_preview=False
-            )
-            await users_col.update_one(
-                {"_id": target_id},
-                {"$set": {"awaiting_slip": False, "is_vip": True}},
-                upsert=True
-            )
-
+            target_link = await send_vip_invite_to_user(target_id)
             await event.edit(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
@@ -476,7 +546,6 @@ async def private_message_router(event):
         if event.text and event.text.startswith("/"):
             return
 
-        # Collect photos automatically after /setproofs
         if awaiting_proofs and event.media and not event.is_reply:
             proof_collect_list.append(event.message)
             if proof_collect_task:
@@ -553,8 +622,9 @@ async def private_message_router(event):
             "created_at": datetime.now(timezone.utc)
         })
 
-    # If user sent a payment slip (Photo or PDF) after requesting bank details
+    # If user sent a payment slip (Photo or PDF) after receiving bank details
     if is_slip_file:
+        await cancel_payment_reminder(user_id)
         user_link = format_user_link(sender)
         slip_action = await bot.send_message(
             ADMIN_ID,
@@ -598,7 +668,7 @@ async def private_message_router(event):
         )
 
 
-# ---------------- 6. BACKGROUND SILENT AUTO-DELETE WORKER ----------------
+# ---------------- 6. BACKGROUND WORKERS (SILENT DELETE & 24H REMINDER) ----------------
 async def auto_delete_worker():
     while True:
         try:
@@ -618,6 +688,27 @@ async def auto_delete_worker():
         await asyncio.sleep(30)
 
 
+async def payment_reminder_worker():
+    while True:
+        try:
+            now = datetime.now(timezone.utc)
+            cursor = reminder_col.find({"remind_at": {"$lte": now}, "sent": False})
+            async for task in cursor:
+                user_id = task["_id"]
+                user_doc = await users_col.find_one({"_id": user_id}) or {}
+                if user_doc.get("awaiting_slip", False) and not user_doc.get("is_vip", False):
+                    try:
+                        await bot.send_message(user_id, "Payment එක කරනවද")
+                        logger.info(f"Sent 24h payment reminder to {user_id}")
+                    except Exception as e:
+                        logger.warning(f"Reminder send failed for {user_id}: {e}")
+                await reminder_col.delete_one({"_id": user_id})
+        except Exception as e:
+            logger.error(f"Payment reminder worker error: {e}")
+
+        await asyncio.sleep(60)
+
+
 # ---------------- 7. BOT COMMAND MENUS & WEB SERVER ----------------
 async def setup_bot_commands():
     try:
@@ -630,16 +721,15 @@ async def setup_bot_commands():
             ]
         ))
 
-        # Admin sees all management commands
+        # Admin sees clean management & quick-send commands
         admin_peer = await bot.get_input_entity(ADMIN_ID)
         await bot(functions.bots.SetBotCommandsRequest(
             scope=types.BotCommandScopePeer(peer=admin_peer),
             lang_code="",
             commands=[
                 types.BotCommand(command="start", description="Open Main Menu"),
-                types.BotCommand(command="setvip", description="Update VIP Details"),
-                types.BotCommand(command="setbank", description="Update Bank Details"),
-                types.BotCommand(command="setproofs", description="Update Payment Proof Images"),
+                types.BotCommand(command="sendbank", description="Send Bank Details (Reply)"),
+                types.BotCommand(command="sendlink", description="Send VIP Invite Link (Reply)"),
                 types.BotCommand(command="settings", description="View Saved Settings"),
                 types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
             ]
@@ -671,6 +761,7 @@ async def main():
     await setup_bot_commands()
     await initial_vip_sync()
     asyncio.create_task(auto_delete_worker())
+    asyncio.create_task(payment_reminder_worker())
 
     await bot.run_until_disconnected()
 
