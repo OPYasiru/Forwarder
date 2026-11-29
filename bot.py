@@ -463,21 +463,46 @@ async def callback_handler(event):
         await event.answer()
         try:
             proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
-            files = [m.media for m in proof_msgs if m and m.media]
-            if not files:
+            valid_msgs = [m for m in proof_msgs if m and m.media]
+            if not valid_msgs:
                 await bot.send_message(user_id, "No payment proofs available right now.")
                 return
 
-            sent_msgs = await bot.send_file(
-                user_id,
-                files,
-                noforwards=True
-            )
-            if not isinstance(sent_msgs, list):
-                sent_msgs = [sent_msgs]
+            if len(valid_msgs) == 1:
+                sent_msg = await bot.send_file(
+                    user_id,
+                    valid_msgs[0].media,
+                    noforwards=True
+                )
+                await schedule_delete(user_id, [sent_msg.id], hours=3)
+            else:
+                multi_media = []
+                for m in valid_msgs:
+                    input_media = types.InputMediaPhoto(
+                        id=types.InputPhoto(
+                            id=m.photo.id,
+                            access_hash=m.photo.access_hash,
+                            file_reference=m.photo.file_reference
+                        )
+                    )
+                    multi_media.append(
+                        types.InputSingleMedia(
+                            media=input_media,
+                            message=""
+                        )
+                    )
 
-            sent_ids = [m.id for m in sent_msgs]
-            await schedule_delete(user_id, sent_ids, hours=3)
+                res = await bot(functions.messages.SendMultiMediaRequest(
+                    peer=user_id,
+                    multi_media=multi_media,
+                    noforwards=True
+                ))
+                sent_ids = [
+                    u.id for u in res.updates
+                    if isinstance(u, types.UpdateMessageID)
+                ]
+                if sent_ids:
+                    await schedule_delete(user_id, sent_ids, hours=3)
         except Exception as e:
             logger.error(f"Error sending payment proofs: {e}")
 
