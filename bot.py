@@ -2,14 +2,15 @@ import os
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from aiohttp import web, ClientSession
+from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from telethon import TelegramClient, events, Button, functions, types
 from telethon.errors import (
     UserIsBlockedError,
     InputUserDeactivatedError,
     PeerIdInvalidError,
-    FloodWaitError
+    FloodWaitError,
+    MessageNotModifiedError
 )
 
 # ---------------- LOGGING ----------------
@@ -50,6 +51,7 @@ BTN_BACK = "🔙 Back"
 BTN_ADMIN_SEND_BANK = "✅ Send Payment Details"
 BTN_ADMIN_IGNORE = "❌ Ignore"
 BTN_ADMIN_SEND_VIP = "💎 Send VIP Invite Link"
+BTN_ADMIN_REFRESH = "🔄 Refresh"
 
 # 4. Default VIP Details (Used if /setvip has not been run yet)
 DEFAULT_VIP_TEXT = (
@@ -166,8 +168,6 @@ spam_tracker = {}
 async def setup_indexes():
     try:
         await msg_map_col.create_index("admin_msg_id", sparse=True)
-        await msg_map_col.create_index("admin_reply_id", sparse=True)
-        await msg_map_col.create_index([("user_id", 1), ("user_msg_id", 1)], sparse=True)
         await msg_map_col.create_index("created_at", expireAfterSeconds=5184000)
 
         await users_col.create_index([("started_bot", 1), ("is_vip", 1), ("is_blocked", 1)])
@@ -177,35 +177,6 @@ async def setup_indexes():
         logger.info("MongoDB indexes configured successfully.")
     except Exception as e:
         logger.warning(f"Index setup warning: {e}")
-
-
-# ---------------- ENABLE REACTION UPDATES ON TELEGRAM SERVER ----------------
-async def enable_reaction_updates():
-    """Registers allowed_updates including message_reaction so Telegram pushes reaction events."""
-    try:
-        url = f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook"
-        payload = {"drop_pending_updates": False}
-        async with ClientSession() as session:
-            await session.post(url, json=payload)
-            get_url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-            await session.post(get_url, json={
-                "timeout": 0,
-                "limit": 1,
-                "allowed_updates": [
-                    "message",
-                    "edited_message",
-                    "channel_post",
-                    "edited_channel_post",
-                    "message_reaction",
-                    "message_reaction_count",
-                    "callback_query",
-                    "chat_member",
-                    "my_chat_member"
-                ]
-            })
-        logger.info("Reaction updates registered with Telegram API.")
-    except Exception as e:
-        logger.warning(f"Reaction registration warning: {e}")
 
 
 # ---------------- HELPER FUNCTIONS ----------------
@@ -241,6 +212,29 @@ async def set_setting(key, value):
         {"_id": key},
         {"$set": {"value": value}},
         upsert=True
+    )
+
+
+async def build_settings_text() -> str:
+    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+    bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+    proof_ids = await get_setting("proof_msg_ids", [])
+
+    active_users_count = await users_col.count_documents({
+        "started_bot": True,
+        "is_blocked": {"$ne": True}
+    })
+    vip_count = await users_col.count_documents({"is_vip": True})
+    blocked_count = await users_col.count_documents({"is_blocked": True})
+
+    return (
+        f"⚙️ **Current Bot Settings**\n\n"
+        f"💎 **VIP Details:**\n{vip_text}\n\n"
+        f"🏦 **Bank Details:**\n{bank_text}\n\n"
+        f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
+        f"🤖 **Active Users:** {active_users_count}\n"
+        f"👑 **VIP Members:** {vip_count}\n"
+        f"🚫 **Blocked Users:** {blocked_count}"
     )
 
 
@@ -294,7 +288,7 @@ async def send_bank_details_to_user(target_id: int):
     )
 
 
-async def send_vip_invite_to_user(target_id: int, admin_ref_msg_id: int = None):
+async def send_vip_invite_to_user(target_id: int):
     target_entity = await bot.get_entity(target_id)
     target_link = format_user_link(target_entity)
 
@@ -312,7 +306,7 @@ async def send_vip_invite_to_user(target_id: int, admin_ref_msg_id: int = None):
     ))
     invite_link = invite.link
 
-    sent_link_msg = await bot.send_message(
+    await bot.send_message(
         target_id,
         f"{VIP_LINK_CONFIRMED_TEXT}\n{invite_link}",
         link_preview=False
@@ -323,13 +317,6 @@ async def send_vip_invite_to_user(target_id: int, admin_ref_msg_id: int = None):
         {"$set": {"awaiting_slip": False, "vip_link_sent": True}},
         upsert=True
     )
-    if admin_ref_msg_id:
-        await msg_map_col.insert_one({
-            "admin_reply_id": admin_ref_msg_id,
-            "user_id": target_id,
-            "user_msg_id": sent_link_msg.id,
-            "created_at": datetime.now(timezone.utc)
-        })
     return target_link
 
 
@@ -641,7 +628,7 @@ async def cmd_sendlink(event):
 
     target_id = mapping["user_id"]
     try:
-        target_link = await send_vip_invite_to_user(target_id, admin_ref_msg_id=event.message.id)
+        target_link = await send_vip_invite_to_user(target_id)
         await event.reply(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
     except Exception as e:
         await event.reply(f"{ADMIN_LINK_ERROR} {e}")
@@ -740,27 +727,9 @@ async def cmd_unblock(event):
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
 async def cmd_settings(event):
-    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
-    bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
-    proof_ids = await get_setting("proof_msg_ids", [])
-
-    active_users_count = await users_col.count_documents({
-        "started_bot": True,
-        "is_blocked": {"$ne": True}
-    })
-    vip_count = await users_col.count_documents({"is_vip": True})
-    blocked_count = await users_col.count_documents({"is_blocked": True})
-
-    summary = (
-        f"⚙️ **Current Bot Settings**\n\n"
-        f"💎 **VIP Details:**\n{vip_text}\n\n"
-        f"🏦 **Bank Details:**\n{bank_text}\n\n"
-        f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
-        f"🤖 **Active Users:** {active_users_count}\n"
-        f"👑 **VIP Members:** {vip_count}\n"
-        f"🚫 **Blocked Users:** {blocked_count}"
-    )
-    await event.reply(summary, parse_mode="md")
+    summary = await build_settings_text()
+    btns = [[Button.inline(BTN_ADMIN_REFRESH, b"refresh_settings")]]
+    await event.reply(summary, buttons=btns, parse_mode="md")
 
 
 async def execute_broadcast(status_msg, query: dict, text: str, media, remove_blocked: bool, title: str):
@@ -973,7 +942,16 @@ async def callback_handler(event):
             "created_at": datetime.now(timezone.utc)
         })
 
-    # ---- ADMIN APPROVAL BUTTONS ----
+    # ---- ADMIN BUTTONS ----
+    elif data == "refresh_settings" and user_id == ADMIN_ID:
+        summary = await build_settings_text()
+        btns = [[Button.inline(BTN_ADMIN_REFRESH, b"refresh_settings")]]
+        try:
+            await event.edit(summary, buttons=btns, parse_mode="md")
+            await event.answer("Refreshed ✅")
+        except MessageNotModifiedError:
+            await event.answer("Already up to date ✅")
+
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
@@ -996,14 +974,14 @@ async def callback_handler(event):
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
-            target_link = await send_vip_invite_to_user(target_id, admin_ref_msg_id=event.message_id)
+            target_link = await send_vip_invite_to_user(target_id)
             await event.edit(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
             await event.answer(f"{ADMIN_LINK_ERROR} {e}", alert=True)
 
 
-# ---------------- 5. LIVEGRAM MESSAGE, ALBUM, EDIT/DELETE & REACTION SYNC ----------------
+# ---------------- 5. LIVEGRAM DIRECT MESSAGE, SLIP & ALBUM ROUTING ----------------
 async def process_admin_album(key):
     await asyncio.sleep(1.5)
     items = admin_album_buffer.pop(key, [])
@@ -1019,26 +997,12 @@ async def process_admin_album(key):
         files = [m.media for m in messages if has_real_media(m)]
         captions = [m.text or "" for m in messages if has_real_media(m)]
         if files:
-            sent_list = await bot.send_file(
+            await bot.send_file(
                 target_uid,
                 files,
                 caption=captions,
                 parse_mode="md"
             )
-            if not isinstance(sent_list, list):
-                sent_list = [sent_list]
-
-            now = datetime.now(timezone.utc)
-            docs = []
-            for admin_m, user_m in zip(messages, sent_list):
-                docs.append({
-                    "admin_reply_id": admin_m.id,
-                    "user_id": target_uid,
-                    "user_msg_id": user_m.id,
-                    "created_at": now
-                })
-            if docs:
-                await msg_map_col.insert_many(docs)
     except Exception as e:
         await bot.send_message(ADMIN_ID, f"{ADMIN_DELIVERY_FAILED} {e}")
 
@@ -1062,15 +1026,14 @@ async def process_user_album(key):
             fwd_list = [fwd_list]
 
         now = datetime.now(timezone.utc)
-        docs = []
-        for orig_m, fwd_m in zip(messages, fwd_list):
-            if fwd_m:
-                docs.append({
-                    "admin_msg_id": fwd_m.id,
-                    "user_id": user_id,
-                    "user_msg_id": orig_m.id,
-                    "created_at": now
-                })
+        docs = [
+            {
+                "admin_msg_id": fwd_m.id,
+                "user_id": user_id,
+                "created_at": now
+            }
+            for fwd_m in fwd_list if fwd_m
+        ]
         if docs:
             await msg_map_col.insert_many(docs)
     except Exception:
@@ -1084,14 +1047,14 @@ async def process_user_album(key):
             sent_list = [sent_list]
 
         now = datetime.now(timezone.utc)
-        docs = []
-        for orig_m, sent_m in zip(messages, sent_list):
-            docs.append({
+        docs = [
+            {
                 "admin_msg_id": sent_m.id,
                 "user_id": user_id,
-                "user_msg_id": orig_m.id,
                 "created_at": now
-            })
+            }
+            for sent_m in sent_list
+        ]
         if docs:
             await msg_map_col.insert_many(docs)
 
@@ -1163,28 +1126,19 @@ async def private_message_router(event):
                         return
 
                     try:
-                        sent_to_user = None
                         if has_real_media(event):
-                            sent_to_user = await bot.send_file(
+                            await bot.send_file(
                                 target_uid,
                                 event.media,
                                 caption=event.text or "",
                                 parse_mode="md"
                             )
                         elif event.text:
-                            sent_to_user = await bot.send_message(
+                            await bot.send_message(
                                 target_uid,
                                 event.text,
                                 parse_mode="md"
                             )
-
-                        if sent_to_user:
-                            await msg_map_col.insert_one({
-                                "admin_reply_id": event.message.id,
-                                "user_id": target_uid,
-                                "user_msg_id": sent_to_user.id,
-                                "created_at": datetime.now(timezone.utc)
-                            })
                     except Exception as e:
                         await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
                 else:
@@ -1220,50 +1174,17 @@ async def private_message_router(event):
 
     is_slip_file = bool(awaiting_slip and (event.photo or is_pdf))
 
-    reply_to_admin_id = None
-    if event.is_reply and event.message.reply_to_msg_id:
-        ref_map = await msg_map_col.find_one({
-            "user_id": user_id,
-            "user_msg_id": event.message.reply_to_msg_id
-        })
-        if ref_map:
-            reply_to_admin_id = ref_map.get("admin_reply_id") or ref_map.get("admin_msg_id")
-
+    # Forward message to Admin (Livegram style)
     try:
-        if reply_to_admin_id:
-            user_link = format_user_link(sender)
-            if has_real_media(event):
-                sent_ref = await bot.send_file(
-                    ADMIN_ID,
-                    event.media,
-                    caption=f"↩️ **{user_link}:**\n{event.text or ''}".strip(),
-                    reply_to=reply_to_admin_id,
-                    parse_mode="md"
-                )
-            else:
-                sent_ref = await bot.send_message(
-                    ADMIN_ID,
-                    f"↩️ **{user_link}:**\n{event.text or ''}".strip(),
-                    reply_to=reply_to_admin_id,
-                    parse_mode="md"
-                )
-            await msg_map_col.insert_one({
-                "admin_msg_id": sent_ref.id,
-                "user_id": user_id,
-                "user_msg_id": event.message.id,
-                "created_at": datetime.now(timezone.utc)
-            })
-        else:
-            fwd_msg = await bot.forward_messages(ADMIN_ID, event.message)
-            if isinstance(fwd_msg, list):
-                fwd_msg = fwd_msg[0]
+        fwd_msg = await bot.forward_messages(ADMIN_ID, event.message)
+        if isinstance(fwd_msg, list):
+            fwd_msg = fwd_msg[0]
 
-            await msg_map_col.insert_one({
-                "admin_msg_id": fwd_msg.id,
-                "user_id": user_id,
-                "user_msg_id": event.message.id,
-                "created_at": datetime.now(timezone.utc)
-            })
+        await msg_map_col.insert_one({
+            "admin_msg_id": fwd_msg.id,
+            "user_id": user_id,
+            "created_at": datetime.now(timezone.utc)
+        })
     except Exception:
         user_link = format_user_link(sender)
         if has_real_media(event):
@@ -1271,20 +1192,17 @@ async def private_message_router(event):
                 ADMIN_ID,
                 event.media,
                 caption=f"📩 **From {user_link}**\n{event.text or ''}",
-                reply_to=reply_to_admin_id,
                 parse_mode="md"
             )
         else:
             sent_fallback = await bot.send_message(
                 ADMIN_ID,
                 f"📩 **From {user_link}:**\n{event.text or ''}",
-                reply_to=reply_to_admin_id,
                 parse_mode="md"
             )
         await msg_map_col.insert_one({
             "admin_msg_id": sent_fallback.id,
             "user_id": user_id,
-            "user_msg_id": event.message.id,
             "created_at": datetime.now(timezone.utc)
         })
 
@@ -1324,114 +1242,6 @@ async def private_message_router(event):
             {"$set": {"last_auto_reply": now}},
             upsert=True
         )
-
-
-# ---- TWO-WAY EDIT SYNC ----
-@bot.on(events.MessageEdited(incoming=True, func=lambda e: e.is_private))
-async def two_way_edit_sync_handler(event):
-    sender = await event.get_sender()
-    if not sender:
-        return
-
-    if sender.id == ADMIN_ID:
-        mapping = await msg_map_col.find_one({"admin_reply_id": event.message.id})
-        if not mapping:
-            return
-        try:
-            await bot.edit_message(
-                mapping["user_id"],
-                mapping["user_msg_id"],
-                event.text or "",
-                parse_mode="md"
-            )
-        except Exception as e:
-            logger.warning(f"Could not sync admin edit to user: {e}")
-        return
-
-    user_id = sender.id
-    mapping = await msg_map_col.find_one({
-        "user_id": user_id,
-        "user_msg_id": event.message.id,
-        "admin_msg_id": {"$exists": True}
-    })
-    if not mapping:
-        return
-
-    user_link = format_user_link(sender)
-    edited_text = f"✏️ **Edited by {user_link}:**\n{event.text or '[Media]'}"
-    try:
-        await bot.edit_message(ADMIN_ID, mapping["admin_msg_id"], edited_text, parse_mode="md")
-    except Exception:
-        try:
-            sent_edit = await bot.send_message(
-                ADMIN_ID,
-                edited_text,
-                reply_to=mapping["admin_msg_id"],
-                parse_mode="md"
-            )
-            await msg_map_col.insert_one({
-                "admin_msg_id": sent_edit.id,
-                "user_id": user_id,
-                "user_msg_id": event.message.id,
-                "created_at": datetime.now(timezone.utc)
-            })
-        except Exception as e:
-            logger.warning(f"Could not sync user edit to admin: {e}")
-
-
-# ---- ADMIN DELETE SYNC ("Delete for me" deletes for user too) ----
-@bot.on(events.MessageDeleted(chats=ADMIN_ID))
-async def admin_reply_deleted_handler(event):
-    if not event.deleted_ids:
-        return
-    cursor = msg_map_col.find({"admin_reply_id": {"$in": event.deleted_ids}})
-    async for mapping in cursor:
-        try:
-            await bot.delete_messages(mapping["user_id"], [mapping["user_msg_id"]])
-        except Exception as e:
-            logger.warning(f"Could not sync deleted message to user: {e}")
-        await msg_map_col.delete_one({"_id": mapping["_id"]})
-
-
-# ---- TWO-WAY REACTION SYNC ----
-@bot.on(events.Raw(types.UpdateBotMessageReaction))
-async def two_way_reaction_sync_handler(event):
-    try:
-        peer = event.peer
-        if not isinstance(peer, types.PeerUser):
-            return
-
-        chat_uid = peer.user_id
-        msg_id = event.msg_id
-
-        reactions = []
-        for r in event.new_reaction:
-            if isinstance(r, types.ReactionEmoji):
-                reactions.append(types.ReactionEmoji(emoticon=r.emoticon))
-
-        if chat_uid == ADMIN_ID:
-            mapping = await msg_map_col.find_one({"admin_msg_id": msg_id})
-            if mapping and mapping.get("user_msg_id"):
-                await bot(functions.messages.SendReactionRequest(
-                    peer=mapping["user_id"],
-                    msg_id=mapping["user_msg_id"],
-                    reaction=reactions
-                ))
-        else:
-            mapping = await msg_map_col.find_one({
-                "user_id": chat_uid,
-                "user_msg_id": msg_id
-            })
-            if mapping:
-                target_admin_msg = mapping.get("admin_reply_id") or mapping.get("admin_msg_id")
-                if target_admin_msg:
-                    await bot(functions.messages.SendReactionRequest(
-                        peer=ADMIN_ID,
-                        msg_id=target_admin_msg,
-                        reaction=reactions
-                    ))
-    except Exception as e:
-        logger.debug(f"Reaction sync skipped: {e}")
 
 
 # ---------------- 6. BACKGROUND WORKERS (SILENT DELETE & 24H REMINDER) ----------------
@@ -1527,7 +1337,6 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    await enable_reaction_updates()
     await bot.start(bot_token=BOT_TOKEN)
     logger.info("Bot connected to Telegram!")
 
