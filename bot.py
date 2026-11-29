@@ -23,6 +23,8 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 MONGO_URI = os.environ.get("MONGO_URI", "")
 PORT = int(os.environ.get("PORT", 10000))
 
+SL_TZ = timezone(timedelta(hours=5, minutes=30))
+
 
 # ==============================================================================
 # ---------------- CUSTOMIZABLE MESSAGES & BUTTONS (EDIT HERE) -----------------
@@ -127,6 +129,7 @@ settings_col = db["settings"]
 msg_map_col = db["msg_map"]
 del_queue_col = db["delete_queue"]
 reminder_col = db["payment_reminders"]
+stats_col = db["daily_stats"]
 
 MAIN_BUTTONS = [
     [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
@@ -150,6 +153,37 @@ proof_collect_task = None
 # ---------------- HELPER FUNCTIONS ----------------
 def has_real_media(msg) -> bool:
     return bool(msg and msg.media and not isinstance(msg.media, types.MessageMediaWebPage))
+
+
+def get_today_key() -> str:
+    return datetime.now(SL_TZ).strftime("%Y-%m-%d")
+
+
+async def track_user_activity(user_id: int, name: str = None):
+    if not user_id or user_id == ADMIN_ID:
+        return
+    update_fields = {"last_active": datetime.now(timezone.utc)}
+    if name:
+        update_fields["name"] = name
+    await users_col.update_one(
+        {"_id": user_id},
+        {"$set": update_fields},
+        upsert=True
+    )
+
+
+async def record_proof_view(user_id: int):
+    if not user_id or user_id == ADMIN_ID:
+        return
+    today_key = get_today_key()
+    await stats_col.update_one(
+        {"_id": f"proofs_{today_key}"},
+        {
+            "$inc": {"views": 1},
+            "$addToSet": {"unique_users": user_id}
+        },
+        upsert=True
+    )
 
 
 async def is_user_blocked(user_id: int) -> bool:
@@ -246,9 +280,10 @@ async def send_vip_invite_to_user(target_id: int):
         link_preview=False
     )
     await cancel_payment_reminder(target_id)
+    # is_vip becomes True ONLY when the user actually joins the VIP channel
     await users_col.update_one(
         {"_id": target_id},
-        {"$set": {"awaiting_slip": False, "is_vip": True}},
+        {"$set": {"awaiting_slip": False, "vip_link_sent": True}},
         upsert=True
     )
     return target_link
@@ -321,6 +356,8 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None):
                 u.id for u in res.updates
                 if isinstance(u, types.UpdateMessageID)
             ]
+
+        await record_proof_view(user_id)
 
         if alert_event:
             try:
@@ -411,33 +448,39 @@ async def vip_member_action(event):
             await cancel_payment_reminder(user_id)
             await users_col.update_one(
                 {"_id": user_id},
-                {"$set": {"is_vip": True, "awaiting_slip": False}},
+                {"$set": {"is_vip": True, "awaiting_slip": False, "vip_link_sent": False}},
                 upsert=True
             )
-            logger.info(f"User {user_id} marked as VIP.")
+            logger.info(f"User {user_id} joined VIP Channel -> is_vip=True.")
         elif event.user_left or event.user_kicked:
             await users_col.update_one(
                 {"_id": user_id},
                 {"$set": {"is_vip": False}},
                 upsert=True
             )
-            logger.info(f"User {user_id} removed from VIP.")
+            logger.info(f"User {user_id} left VIP Channel -> is_vip=False.")
     except Exception as e:
         logger.error(f"ChatAction sync error: {e}")
 
 
 async def initial_vip_sync():
     try:
-        count = 0
+        current_vip_ids = []
         async for member in bot.iter_participants(VIP_CHANNEL_ID):
             if not member.bot and member.id != ADMIN_ID:
+                current_vip_ids.append(member.id)
                 await users_col.update_one(
                     {"_id": member.id},
-                    {"$set": {"is_vip": True}},
+                    {"$set": {"is_vip": True, "name": getattr(member, "first_name", "User")}},
                     upsert=True
                 )
-                count += 1
-        logger.info(f"Initial VIP sync complete: {count} members synced.")
+
+        # Ensure ONLY current VIP channel members have is_vip=True
+        await users_col.update_many(
+            {"_id": {"$nin": current_vip_ids}},
+            {"$set": {"is_vip": False}}
+        )
+        logger.info(f"Initial VIP sync complete: {len(current_vip_ids)} active VIP members synced.")
     except Exception as e:
         logger.warning(f"Initial VIP sync skipped/warning: {e}")
 
@@ -603,15 +646,29 @@ async def cmd_settings(event):
     vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
     proof_ids = await get_setting("proof_msg_ids", [])
+
+    seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
+    active_users_count = await users_col.count_documents({
+        "last_active": {"$gte": seven_days_ago},
+        "is_blocked": {"$ne": True}
+    })
+    total_users_count = await users_col.count_documents({})
     vip_count = await users_col.count_documents({"is_vip": True})
     blocked_count = await users_col.count_documents({"is_blocked": True})
 
+    today_key = get_today_key()
+    today_proof_doc = await stats_col.find_one({"_id": f"proofs_{today_key}"}) or {}
+    today_proof_views = today_proof_doc.get("views", 0)
+    today_proof_users = len(today_proof_doc.get("unique_users", []))
+
     summary = (
-        f"⚙️ **Current Bot Settings**\n\n"
+        f"⚙️ **Current Bot Settings & Stats**\n\n"
         f"💎 **VIP Details:**\n{vip_text}\n\n"
         f"🏦 **Bank Details:**\n{bank_text}\n\n"
         f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
-        f"👥 **Tracked VIP Members:** {vip_count}\n"
+        f"👀 **Today's Proof Views ({today_key}):** {today_proof_views} views ({today_proof_users} users)\n"
+        f"🟢 **Active Users (7d):** {active_users_count} / {total_users_count}\n"
+        f"👑 **Current VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}"
     )
     await event.reply(summary, parse_mode="md")
@@ -657,12 +714,8 @@ async def start_command_check(event):
     if sender and await is_user_blocked(sender.id):
         raise events.StopPropagation
 
-    if sender and sender.id != ADMIN_ID:
-        await users_col.update_one(
-            {"_id": sender.id},
-            {"$set": {"name": getattr(sender, "first_name", "User")}},
-            upsert=True
-        )
+    if sender:
+        await track_user_activity(sender.id, getattr(sender, "first_name", "User"))
 
     param = parts[1].lower() if len(parts) > 1 else ""
 
@@ -689,6 +742,8 @@ async def callback_handler(event):
 
     if await is_user_blocked(user_id):
         return
+
+    await track_user_activity(user_id, getattr(sender, "first_name", None))
 
     # ---- USER BUTTONS ----
     if data == "main_menu":
@@ -816,6 +871,8 @@ async def private_message_router(event):
 
     if user_doc.get("is_blocked", False):
         return
+
+    await track_user_activity(user_id, getattr(sender, "first_name", "User"))
 
     awaiting_slip = user_doc.get("awaiting_slip", False)
 
@@ -967,7 +1024,7 @@ async def setup_bot_commands():
                 types.BotCommand(command="sendlink", description="Send VIP Invite Link (Reply)"),
                 types.BotCommand(command="block", description="Block User (Reply)"),
                 types.BotCommand(command="unblock", description="Unblock User (Reply)"),
-                types.BotCommand(command="settings", description="View Saved Settings"),
+                types.BotCommand(command="settings", description="View Settings & Stats"),
                 types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
             ]
         ))
