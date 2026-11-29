@@ -59,7 +59,7 @@ WELCOME_TEXT = (
 MAIN_BUTTONS = [
     [Button.inline("💎 VIP Details", b"vip_details")],
     [Button.inline("✅ Payment Proofs", b"payment_proofs")],
-    [Button.inline("💳 Request Payment Info", b"req_pay")]
+    [Button.inline("💳 Request Bank Details", b"req_pay")]
 ]
 
 # ---------------- TELETHON CLIENT ----------------
@@ -449,7 +449,7 @@ async def callback_handler(event):
     elif data == "vip_details":
         vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         btns = [
-            [Button.inline("💳 Request Payment Info", b"req_pay")],
+            [Button.inline("💳 Request Bank Details", b"req_pay")],
             [Button.inline("🔙 Back", b"main_menu")]
         ]
         await event.edit(vip_text, buttons=btns, parse_mode="md")
@@ -468,13 +468,14 @@ async def callback_handler(event):
                 await bot.send_message(user_id, "No payment proofs available right now.")
                 return
 
+            sent_ids = []
             if len(valid_msgs) == 1:
                 sent_msg = await bot.send_file(
                     user_id,
                     valid_msgs[0].media,
                     noforwards=True
                 )
-                await schedule_delete(user_id, [sent_msg.id], hours=3)
+                sent_ids = [sent_msg.id]
             else:
                 multi_media = []
                 for m in valid_msgs:
@@ -501,10 +502,39 @@ async def callback_handler(event):
                     u.id for u in res.updates
                     if isinstance(u, types.UpdateMessageID)
                 ]
-                if sent_ids:
-                    await schedule_delete(user_id, sent_ids, hours=3)
+
+            # Delete old menu message & send clean footer bar with Back button
+            try:
+                await event.delete()
+            except Exception:
+                pass
+
+            ids_str = ",".join(map(str, sent_ids))
+            footer_btns = [
+                [Button.inline("💳 Request Bank Details", b"req_pay")],
+                [Button.inline("🔙 Back", f"back_proofs_{ids_str}".encode())]
+            ]
+            footer_msg = await bot.send_message(
+                user_id,
+                "මෙතන Proofs ටිකයි තියෙන්නෙ",
+                buttons=footer_btns
+            )
+
+            all_to_delete = sent_ids + [footer_msg.id]
+            await schedule_delete(user_id, all_to_delete, hours=3)
         except Exception as e:
             logger.error(f"Error sending payment proofs: {e}")
+
+    elif data.startswith("back_proofs_"):
+        ids_part = data.replace("back_proofs_", "", 1)
+        if ids_part:
+            try:
+                album_ids = [int(x) for x in ids_part.split(",") if x.isdigit()]
+                if album_ids:
+                    await bot.delete_messages(user_id, album_ids)
+            except Exception as e:
+                logger.warning(f"Could not delete proof album on back: {e}")
+        await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
 
     elif data == "req_pay":
         req_text = (
