@@ -61,28 +61,28 @@ DEFAULT_BANK_TEXT = (
 )
 
 # 5. Text appended below Bank Details when sent to user
-BANK_SLIP_INSTRUCTION = "**Payment එක කරලා slip එක (Photo/PDF) එවන්න.**"
+BANK_SLIP_INSTRUCTION = "⭕ Payment එක කරලා slip එක (Photo/PDF) එවන්න. ⭕"
 
 # 6. Message shown under Payment Proofs Album
-PROOFS_FOOTER_TEXT = "**මෙතන Proofs ටිකයි තියෙන්නෙ වැඩි විස්තර දැනගන්න msg එකක් දාන්න**"
+PROOFS_FOOTER_TEXT = "මෙතන Proofs ටිකයි තියෙන්නෙ...\nවැඩි විස්තර දැනගන්න msg එකක් දාන්න..💌 "
 NO_PROOFS_ALERT_TEXT = "No payment proofs available right now."
 
 # 7. Reply shown after user clicks 'Request Bank Details'
 REQUEST_SENT_TEXT = (
-    "**Request sent!** 📩\n"
-    "**Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත.**"
+    "**Request sent!** 📢\n"
+    "Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත."
 )
 
 # 8. Auto-reply when user sends their first normal message
 FIRST_MSG_AUTO_REPLY = (
     "**Message received!** 🙋\n"
-    "**Admin ඉක්මනින්ම ඔයාව සම්බන්ධ කරගනීවි.**"
+    "Admin ඉක්මනින්ම ඔයාව සම්බන්ධ කරගනීවි."
 )
 
 # 9. Auto-reply when user sends a Payment Slip (Photo or PDF)
 SLIP_RECEIVED_AUTO_REPLY = (
     "**Slip received!** ✅\n"
-    "**Check කරපු ගමන් VIP link එක එවන්නම්."
+    "Check කරපු ගමන් VIP link එක එවන්නම්."
 )
 
 # 10. Message sent along with the 1-use VIP Invite Link
