@@ -97,6 +97,8 @@ ADMIN_SLIP_HEADER = "🧾 **Payment Slip —**"
 ADMIN_BANK_SENT_TEXT = "✅ Bank Details sent to"
 ADMIN_IGNORED_TEXT = "❌ Ignored request from"
 ADMIN_VIP_SENT_TEXT = "✅ VIP Link sent to"
+ADMIN_USER_BLOCKED_TEXT = "🚫 User blocked:"
+ADMIN_USER_UNBLOCKED_TEXT = "✅ User unblocked:"
 
 ADMIN_NO_REPLY_WARNING = "⚠️ Message not sent! Please reply to a user's message to send."
 ADMIN_REPLY_CMD_WARNING = "⚠️ Please reply to a user's message first."
@@ -146,6 +148,13 @@ proof_collect_task = None
 
 
 # ---------------- HELPER FUNCTIONS ----------------
+async def is_user_blocked(user_id: int) -> bool:
+    if user_id == ADMIN_ID:
+        return False
+    doc = await users_col.find_one({"_id": user_id}, {"is_blocked": 1})
+    return bool(doc and doc.get("is_blocked", False))
+
+
 async def get_setting(key, default=None):
     doc = await settings_col.find_one({"_id": key})
     return doc["value"] if doc and "value" in doc else default
@@ -529,19 +538,74 @@ async def cmd_sendlink(event):
         await event.reply(f"{ADMIN_LINK_ERROR} {e}")
 
 
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/block$"))
+async def cmd_block(event):
+    if not event.is_reply:
+        await event.reply(ADMIN_REPLY_CMD_WARNING)
+        return
+
+    replied = await event.get_reply_message()
+    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
+    if not mapping:
+        await event.reply(ADMIN_USER_NOT_FOUND)
+        return
+
+    target_id = mapping["user_id"]
+    await cancel_payment_reminder(target_id)
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {"is_blocked": True, "awaiting_slip": False}},
+        upsert=True
+    )
+    try:
+        target_entity = await bot.get_entity(target_id)
+        target_link = format_user_link(target_entity)
+    except Exception:
+        target_link = f"`{target_id}`"
+    await event.reply(f"{ADMIN_USER_BLOCKED_TEXT} {target_link}", parse_mode="md")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/unblock$"))
+async def cmd_unblock(event):
+    if not event.is_reply:
+        await event.reply(ADMIN_REPLY_CMD_WARNING)
+        return
+
+    replied = await event.get_reply_message()
+    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
+    if not mapping:
+        await event.reply(ADMIN_USER_NOT_FOUND)
+        return
+
+    target_id = mapping["user_id"]
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {"is_blocked": False}},
+        upsert=True
+    )
+    try:
+        target_entity = await bot.get_entity(target_id)
+        target_link = format_user_link(target_entity)
+    except Exception:
+        target_link = f"`{target_id}`"
+    await event.reply(f"{ADMIN_USER_UNBLOCKED_TEXT} {target_link}", parse_mode="md")
+
+
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
 async def cmd_settings(event):
     vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
     proof_ids = await get_setting("proof_msg_ids", [])
     vip_count = await users_col.count_documents({"is_vip": True})
+    blocked_count = await users_col.count_documents({"is_blocked": True})
 
     summary = (
         f"⚙️ **Current Bot Settings**\n\n"
         f"💎 **VIP Details:**\n{vip_text}\n\n"
         f"🏦 **Bank Details:**\n{bank_text}\n\n"
         f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
-        f"👥 **Tracked VIP Members:** {vip_count}"
+        f"👥 **Tracked VIP Members:** {vip_count}\n"
+        f"🚫 **Blocked Users:** {blocked_count}"
     )
     await event.reply(summary, parse_mode="md")
 
@@ -561,7 +625,7 @@ async def cmd_vipbroadcast(event):
     sent = 0
     failed = 0
 
-    async for user_doc in users_col.find({"is_vip": True}):
+    async for user_doc in users_col.find({"is_vip": True, "is_blocked": {"$ne": True}}):
         uid = user_doc["_id"]
         try:
             await bot.send_message(uid, text.strip(), parse_mode="md")
@@ -583,6 +647,9 @@ async def start_command_check(event):
         return
 
     sender = await event.get_sender()
+    if sender and await is_user_blocked(sender.id):
+        raise events.StopPropagation
+
     if sender and sender.id != ADMIN_ID:
         await users_col.update_one(
             {"_id": sender.id},
@@ -612,6 +679,9 @@ async def callback_handler(event):
     data = event.data.decode("utf-8")
     user_id = event.sender_id
     sender = await event.get_sender()
+
+    if await is_user_blocked(user_id):
+        return
 
     # ---- USER BUTTONS ----
     if data == "main_menu":
@@ -736,6 +806,10 @@ async def private_message_router(event):
     # ---- B. USER SENDING MESSAGE / SLIP TO BOT ----
     user_id = sender.id
     user_doc = await users_col.find_one({"_id": user_id}) or {}
+
+    if user_doc.get("is_blocked", False):
+        return
+
     awaiting_slip = user_doc.get("awaiting_slip", False)
 
     is_pdf = False
@@ -846,7 +920,11 @@ async def payment_reminder_worker():
             async for task in cursor:
                 user_id = task["_id"]
                 user_doc = await users_col.find_one({"_id": user_id}) or {}
-                if user_doc.get("awaiting_slip", False) and not user_doc.get("is_vip", False):
+                if (
+                    user_doc.get("awaiting_slip", False)
+                    and not user_doc.get("is_vip", False)
+                    and not user_doc.get("is_blocked", False)
+                ):
                     try:
                         await bot.send_message(user_id, PAYMENT_REMINDER_24H_TEXT, parse_mode="md")
                         logger.info(f"Sent 24h payment reminder to {user_id}")
@@ -880,6 +958,8 @@ async def setup_bot_commands():
                 types.BotCommand(command="start", description="Open Main Menu"),
                 types.BotCommand(command="sendbank", description="Send Bank Details (Reply)"),
                 types.BotCommand(command="sendlink", description="Send VIP Invite Link (Reply)"),
+                types.BotCommand(command="block", description="Block User (Reply)"),
+                types.BotCommand(command="unblock", description="Unblock User (Reply)"),
                 types.BotCommand(command="settings", description="View Saved Settings"),
                 types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
             ]
