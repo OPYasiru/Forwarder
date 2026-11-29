@@ -34,13 +34,18 @@ WELCOME_TEXT = (
     "**Admin එක්ක Chat කරන්න msg එකක් දාන්න**"
 )
 
-# 2. Main Menu & Navigation Button Labels
+# 2. User Button Labels
 BTN_VIP_DETAILS = "💎 VIP Details"
 BTN_PAYMENT_PROOFS = "✅ Payment Proofs"
 BTN_REQUEST_BANK = "💳 Request Bank Details"
 BTN_BACK = "🔙 Back"
 
-# 3. Default VIP Details (Used if /setvip has not been run yet)
+# 3. Admin Inline Button Labels
+BTN_ADMIN_SEND_BANK = "✅ Send Payment Details"
+BTN_ADMIN_IGNORE = "❌ Ignore"
+BTN_ADMIN_SEND_VIP = "💎 Send VIP Invite Link"
+
+# 4. Default VIP Details (Used if /setvip has not been run yet)
 DEFAULT_VIP_TEXT = (
     "**VIP Membership**\n"
     "• Full access to all exclusive videos & photos\n"
@@ -52,7 +57,7 @@ DEFAULT_VIP_TEXT = (
     "• මිල: රු. XXXX"
 )
 
-# 4. Default Bank Details (Used if /setbank has not been run yet)
+# 5. Default Bank Details (Used if /setbank has not been run yet)
 DEFAULT_BANK_TEXT = (
     "**Payment Details**\n"
     "Bank: XXXX\n"
@@ -60,36 +65,54 @@ DEFAULT_BANK_TEXT = (
     "Name: XXXX"
 )
 
-# 5. Text appended below Bank Details when sent to user
+# 6. Text appended below Bank Details when sent to user
 BANK_SLIP_INSTRUCTION = "Payment එක කරලා slip එක (Photo/PDF) එවන්න. ⭕"
 
-# 6. Message shown under Payment Proofs Album
+# 7. Payment Proofs Section Texts
 PROOFS_FOOTER_TEXT = "මෙතන Proofs ටිකයි තියෙන්නෙ...\nවැඩි විස්තර දැනගන්න msg එකක් දාන්න..💌 "
 NO_PROOFS_ALERT_TEXT = "No payment proofs available right now."
 
-# 7. Reply shown after user clicks 'Request Bank Details'
+# 8. User Auto-Replies & Confirmations
 REQUEST_SENT_TEXT = (
-    "**Request sent!** 🚀\n"
+    "**Request sent!** ⏳\n"
     "Admin ඉක්මනට Payment details දාවි.."
 )
 
-# 8. Auto-reply when user sends their first normal message
 FIRST_MSG_AUTO_REPLY = (
     "**Message received!** 🙋\n"
     "Admin ඉක්මනින්ම ඔයාව සම්බන්ධ කරගනීවි."
 )
 
-# 9. Auto-reply when user sends a Payment Slip (Photo or PDF)
 SLIP_RECEIVED_AUTO_REPLY = (
     "**Slip received!** ✅\n"
     "Check කරපු ගමන් VIP link එක එවන්නම්."
 )
 
-# 10. Message sent along with the 1-use VIP Invite Link
 VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
-
-# 11. 24-Hour Auto-Reminder if slip is not sent after receiving Bank Details
 PAYMENT_REMINDER_24H_TEXT = "Payment එක කරනවද.. 👀"
+
+# 9. Admin Notifications & Warnings (Short English)
+ADMIN_NEW_REQ_HEADER = "🔔 **New Payment Request**\n👤 User:"
+ADMIN_SLIP_HEADER = "🧾 **Payment Slip —**"
+ADMIN_BANK_SENT_TEXT = "✅ Bank Details sent to"
+ADMIN_IGNORED_TEXT = "❌ Ignored request from"
+ADMIN_VIP_SENT_TEXT = "✅ VIP Link sent to"
+
+ADMIN_NO_REPLY_WARNING = "⚠️ Message not sent! Please reply to a user's message to send."
+ADMIN_REPLY_CMD_WARNING = "⚠️ Please reply to a user's message first."
+ADMIN_USER_NOT_FOUND = "⚠️ User not found. Reply directly to a user's message."
+ADMIN_DELIVERY_FAILED = "⚠️ Could not deliver message:"
+ADMIN_LINK_ERROR = "⚠️ Error creating VIP link:"
+
+# 10. Admin Setup & Broadcast Texts (Short English)
+SETVIP_USAGE_TEXT = "⚠️ Reply to a message with `/setvip` or type `/setvip Your text`"
+SETVIP_SUCCESS_TEXT = "✅ VIP Details updated!"
+SETBANK_USAGE_TEXT = "⚠️ Reply to a message with `/setbank` or type `/setbank Your details`"
+SETBANK_SUCCESS_TEXT = "✅ Bank Details updated!"
+SETPROOFS_PROMPT_TEXT = "📸 Send up to 10 payment proof photos now."
+SETPROOFS_SAVED_TEXT = "✅ Payment proof images saved!"
+BROADCAST_USAGE_TEXT = "⚠️ Usage: `/vipbroadcast Your message`"
+BROADCAST_START_TEXT = "⏳ Sending broadcast to VIP members..."
 
 # ==============================================================================
 
@@ -342,7 +365,7 @@ async def finalize_proof_save():
     proof_collect_list = []
 
     await set_setting("proof_msg_ids", msg_ids)
-    await bot.send_message(ADMIN_ID, f"✅ Saved {len(msg_ids)} payment proof images!")
+    await bot.send_message(ADMIN_ID, f"{SETPROOFS_SAVED_TEXT} ({len(msg_ids)})")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
@@ -353,11 +376,11 @@ async def cmd_setvip(event):
         text = reply_msg.text if reply_msg else None
 
     if not text:
-        await event.reply("Reply to a message with `/setvip` or send `/setvip Your VIP text`")
+        await event.reply(SETVIP_USAGE_TEXT)
         return
 
     await set_setting("vip_text", text.strip())
-    await event.reply("✅ VIP Details updated successfully!")
+    await event.reply(SETVIP_SUCCESS_TEXT)
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setbank(?:\s+([\s\S]+))?$"))
@@ -368,11 +391,11 @@ async def cmd_setbank(event):
         text = reply_msg.text if reply_msg else None
 
     if not text:
-        await event.reply("Reply to a message with `/setbank` or send `/setbank Your bank details`")
+        await event.reply(SETBANK_USAGE_TEXT)
         return
 
     await set_setting("bank_text", text.strip())
-    await event.reply("✅ Bank Details updated successfully!")
+    await event.reply(SETBANK_SUCCESS_TEXT)
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setproofs$"))
@@ -384,19 +407,19 @@ async def cmd_setproofs(event):
 
     proof_collect_list = []
     awaiting_proofs = True
-    await event.reply("📸 දැන් Payment Proof photos ටික (උපරිම 10ක්) chat එකට එවන්න.")
+    await event.reply(SETPROOFS_PROMPT_TEXT)
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendbank$"))
 async def cmd_sendbank(event):
     if not event.is_reply:
-        await event.reply("⚠️ User ගේ message එකකට Reply කරලා `/sendbank` යවන්න.")
+        await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
 
     replied = await event.get_reply_message()
     mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
     if not mapping:
-        await event.reply("⚠️ User හඳුනාගත නොහැක. User එවපු message එකකට reply කරන්න.")
+        await event.reply(ADMIN_USER_NOT_FOUND)
         return
 
     target_id = mapping["user_id"]
@@ -404,29 +427,29 @@ async def cmd_sendbank(event):
         await send_bank_details_to_user(target_id)
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
-        await event.reply(f"✅ Bank Details Sent to {target_link}", parse_mode="md")
+        await event.reply(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
     except Exception as e:
-        await event.reply(f"⚠️ Failed to send bank details: {e}")
+        await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendlink$"))
 async def cmd_sendlink(event):
     if not event.is_reply:
-        await event.reply("⚠️ User ගේ message එකකට Reply කරලා `/sendlink` යවන්න.")
+        await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
 
     replied = await event.get_reply_message()
     mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
     if not mapping:
-        await event.reply("⚠️ User හඳුනාගත නොහැක. User එවපු message එකකට reply කරන්න.")
+        await event.reply(ADMIN_USER_NOT_FOUND)
         return
 
     target_id = mapping["user_id"]
     try:
         target_link = await send_vip_invite_to_user(target_id)
-        await event.reply(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
+        await event.reply(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
     except Exception as e:
-        await event.reply(f"⚠️ Error creating/sending VIP link: {e}")
+        await event.reply(f"{ADMIN_LINK_ERROR} {e}")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
@@ -454,10 +477,10 @@ async def cmd_vipbroadcast(event):
         text = reply_msg.text if reply_msg else None
 
     if not text:
-        await event.reply("Usage: `/vipbroadcast Your message or new VIP link`")
+        await event.reply(BROADCAST_USAGE_TEXT)
         return
 
-    status_msg = await event.reply("⏳ Sending broadcast to VIP members...")
+    status_msg = await event.reply(BROADCAST_START_TEXT)
     sent = 0
     failed = 0
 
@@ -470,7 +493,7 @@ async def cmd_vipbroadcast(event):
         except Exception:
             failed += 1
 
-    await status_msg.edit(f"✅ **VIP Broadcast Complete**\n• Sent: {sent}\n• Failed/Blocked: {failed}")
+    await status_msg.edit(f"✅ **Broadcast Done**\n• Sent: {sent}\n• Failed: {failed}")
 
 
 # ---------------- 4. USER /start & INLINE BUTTON CALLBACKS ----------------
@@ -589,14 +612,14 @@ async def callback_handler(event):
             ids_part = data.replace("req_pay_proofs_", "", 1)
             await delete_proof_album_ids(user_id, ids_part)
 
-        await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]])
+        await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
 
         user_link = format_user_link(sender)
-        admin_notif = f"🔔 **New Payment Request**\n👤 User: {user_link}"
+        admin_notif = f"{ADMIN_NEW_REQ_HEADER} {user_link}"
         admin_btns = [
             [
-                Button.inline("✅ Send Payment Details", f"approve_pay_{user_id}".encode()),
-                Button.inline("❌ Ignore", f"ignore_pay_{user_id}".encode())
+                Button.inline(BTN_ADMIN_SEND_BANK, f"approve_pay_{user_id}".encode()),
+                Button.inline(BTN_ADMIN_IGNORE, f"ignore_pay_{user_id}".encode())
             ]
         ]
         admin_msg = await bot.send_message(ADMIN_ID, admin_notif, buttons=admin_btns, parse_mode="md")
@@ -613,9 +636,9 @@ async def callback_handler(event):
             await send_bank_details_to_user(target_id)
             target_entity = await bot.get_entity(target_id)
             target_link = format_user_link(target_entity)
-            await event.edit(f"✅ Payment Details Sent to {target_link}", parse_mode="md")
+            await event.edit(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
-            await event.answer(f"Failed to send: {e}", alert=True)
+            await event.answer(f"Failed: {e}", alert=True)
 
     elif data.startswith("ignore_pay_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
@@ -624,16 +647,16 @@ async def callback_handler(event):
             target_link = format_user_link(target_entity)
         except Exception:
             target_link = "User"
-        await event.edit(f"❌ Ignored request from {target_link}", parse_mode="md")
+        await event.edit(f"{ADMIN_IGNORED_TEXT} {target_link}", parse_mode="md")
 
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
             target_link = await send_vip_invite_to_user(target_id)
-            await event.edit(f"✅ VIP Link Sent to {target_link}", parse_mode="md")
+            await event.edit(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
-            await event.answer(f"Error creating invite link: {e}", alert=True)
+            await event.answer(f"{ADMIN_LINK_ERROR} {e}", alert=True)
 
 
 # ---------------- 5. LIVEGRAM DIRECT MESSAGE & SLIP ROUTING ----------------
@@ -677,7 +700,11 @@ async def private_message_router(event):
                                 parse_mode="md"
                             )
                     except Exception as e:
-                        await event.reply(f"⚠️ Could not deliver reply: {e}")
+                        await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
+                else:
+                    await event.reply(ADMIN_USER_NOT_FOUND)
+        else:
+            await event.reply(ADMIN_NO_REPLY_WARNING)
         return
 
     # ---- B. USER SENDING MESSAGE / SLIP TO BOT ----
@@ -731,8 +758,8 @@ async def private_message_router(event):
         user_link = format_user_link(sender)
         slip_action = await bot.send_message(
             ADMIN_ID,
-            f"🧾 **Payment Slip — {user_link}**",
-            buttons=[[Button.inline("🎟️ Send VIP Invite Link", f"send_vip_{user_id}".encode())]],
+            f"{ADMIN_SLIP_HEADER} {user_link}",
+            buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
             parse_mode="md"
         )
         await msg_map_col.insert_one({
@@ -742,7 +769,7 @@ async def private_message_router(event):
         })
 
         if not user_doc.get("slip_confirmed", False):
-            await event.respond(SLIP_RECEIVED_AUTO_REPLY)
+            await event.respond(SLIP_RECEIVED_AUTO_REPLY, parse_mode="md")
             await users_col.update_one(
                 {"_id": user_id},
                 {"$set": {"slip_confirmed": True}},
@@ -757,7 +784,7 @@ async def private_message_router(event):
         last_reply = last_reply.replace(tzinfo=timezone.utc)
 
     if not last_reply or (now - last_reply) > timedelta(hours=12):
-        await event.respond(FIRST_MSG_AUTO_REPLY)
+        await event.respond(FIRST_MSG_AUTO_REPLY, parse_mode="md")
         await users_col.update_one(
             {"_id": user_id},
             {"$set": {"last_auto_reply": now}},
@@ -795,7 +822,7 @@ async def payment_reminder_worker():
                 user_doc = await users_col.find_one({"_id": user_id}) or {}
                 if user_doc.get("awaiting_slip", False) and not user_doc.get("is_vip", False):
                     try:
-                        await bot.send_message(user_id, PAYMENT_REMINDER_24H_TEXT)
+                        await bot.send_message(user_id, PAYMENT_REMINDER_24H_TEXT, parse_mode="md")
                         logger.info(f"Sent 24h payment reminder to {user_id}")
                     except Exception as e:
                         logger.warning(f"Reminder send failed for {user_id}: {e}")
