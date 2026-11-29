@@ -148,6 +148,10 @@ proof_collect_task = None
 
 
 # ---------------- HELPER FUNCTIONS ----------------
+def has_real_media(msg) -> bool:
+    return bool(msg and msg.media and not isinstance(msg.media, types.MessageMediaWebPage))
+
+
 async def is_user_blocked(user_id: int) -> bool:
     if user_id == ADMIN_ID:
         return False
@@ -275,22 +279,25 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None):
 
     try:
         proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
-        valid_msgs = [m for m in proof_msgs if m and m.media]
+        valid_msgs = [m for m in proof_msgs if has_real_media(m)]
         if not valid_msgs:
             await bot.send_message(user_id, NO_PROOFS_ALERT_TEXT)
             return
 
         sent_ids = []
-        if len(valid_msgs) == 1:
-            sent_msg = await bot.send_file(
-                user_id,
-                valid_msgs[0].media,
-                noforwards=True
-            )
-            sent_ids = [sent_msg.id]
+        photo_msgs = [m for m in valid_msgs if getattr(m, "photo", None)]
+
+        if len(valid_msgs) == 1 or len(photo_msgs) != len(valid_msgs):
+            for m in valid_msgs:
+                sent_msg = await bot.send_file(
+                    user_id,
+                    m.media,
+                    noforwards=True
+                )
+                sent_ids.append(sent_msg.id)
         else:
             multi_media = []
-            for m in valid_msgs:
+            for m in photo_msgs:
                 input_media = types.InputMediaPhoto(
                     id=types.InputPhoto(
                         id=m.photo.id,
@@ -348,8 +355,8 @@ async def process_db_album(grouped_id):
 
     messages.sort(key=lambda m: m.id)
     try:
-        files = [m.media for m in messages if m.media]
-        captions = [m.text or "" for m in messages if m.media]
+        files = [m.media for m in messages if has_real_media(m)]
+        captions = [m.text or "" for m in messages if has_real_media(m)]
         if files:
             await bot.send_file(
                 VIP_CHANNEL_ID,
@@ -374,7 +381,7 @@ async def db_channel_handler(event):
         return
 
     try:
-        if msg.media:
+        if has_real_media(msg):
             await bot.send_file(
                 VIP_CHANNEL_ID,
                 msg.media,
@@ -768,7 +775,7 @@ async def private_message_router(event):
         if event.text and event.text.startswith("/"):
             return
 
-        if awaiting_proofs and event.media and not event.is_reply:
+        if awaiting_proofs and has_real_media(event) and not event.is_reply:
             proof_collect_list.append(event.message)
             if proof_collect_task:
                 proof_collect_task.cancel()
@@ -782,7 +789,7 @@ async def private_message_router(event):
                 if mapping:
                     target_uid = mapping["user_id"]
                     try:
-                        if event.media:
+                        if has_real_media(event):
                             await bot.send_file(
                                 target_uid,
                                 event.media,
@@ -833,7 +840,7 @@ async def private_message_router(event):
         })
     except Exception:
         user_link = format_user_link(sender)
-        if event.media:
+        if has_real_media(event):
             sent_fallback = await bot.send_file(
                 ADMIN_ID,
                 event.media,
