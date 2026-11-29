@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from aiohttp import web
 from motor.motor_asyncio import AsyncIOMotorClient
 from telethon import TelegramClient, events, Button, functions, types
+from telethon.errors import UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError
 
 # ---------------- LOGGING ----------------
 logging.basicConfig(
@@ -22,8 +23,6 @@ VIP_CHANNEL_ID = int(os.environ.get("VIP_CHANNEL_ID", 0))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 MONGO_URI = os.environ.get("MONGO_URI", "")
 PORT = int(os.environ.get("PORT", 10000))
-
-SL_TZ = timezone(timedelta(hours=5, minutes=30))
 
 
 # ==============================================================================
@@ -115,8 +114,10 @@ SETBANK_USAGE_TEXT = "⚠️ Reply to a message with `/setbank` or type `/setban
 SETBANK_SUCCESS_TEXT = "✅ Bank Details updated!"
 SETPROOFS_PROMPT_TEXT = "📸 Send up to 10 payment proof photos now."
 SETPROOFS_SAVED_TEXT = "✅ Payment proof images saved!"
-BROADCAST_USAGE_TEXT = "⚠️ Usage: `/vipbroadcast Your message`"
-BROADCAST_START_TEXT = "⏳ Sending broadcast to VIP members..."
+VIP_BROADCAST_USAGE_TEXT = "⚠️ Usage: `/vipbroadcast Your message`"
+VIP_BROADCAST_START_TEXT = "⏳ Sending broadcast to VIP members..."
+USER_BROADCAST_USAGE_TEXT = "⚠️ Usage: `/broadcast Your message`"
+USER_BROADCAST_START_TEXT = "⏳ Sending broadcast to active users..."
 
 # ==============================================================================
 
@@ -129,7 +130,6 @@ settings_col = db["settings"]
 msg_map_col = db["msg_map"]
 del_queue_col = db["delete_queue"]
 reminder_col = db["payment_reminders"]
-stats_col = db["daily_stats"]
 
 MAIN_BUTTONS = [
     [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
@@ -153,37 +153,6 @@ proof_collect_task = None
 # ---------------- HELPER FUNCTIONS ----------------
 def has_real_media(msg) -> bool:
     return bool(msg and msg.media and not isinstance(msg.media, types.MessageMediaWebPage))
-
-
-def get_today_key() -> str:
-    return datetime.now(SL_TZ).strftime("%Y-%m-%d")
-
-
-async def track_user_activity(user_id: int, name: str = None):
-    if not user_id or user_id == ADMIN_ID:
-        return
-    update_fields = {"last_active": datetime.now(timezone.utc)}
-    if name:
-        update_fields["name"] = name
-    await users_col.update_one(
-        {"_id": user_id},
-        {"$set": update_fields},
-        upsert=True
-    )
-
-
-async def record_proof_view(user_id: int):
-    if not user_id or user_id == ADMIN_ID:
-        return
-    today_key = get_today_key()
-    await stats_col.update_one(
-        {"_id": f"proofs_{today_key}"},
-        {
-            "$inc": {"views": 1},
-            "$addToSet": {"unique_users": user_id}
-        },
-        upsert=True
-    )
 
 
 async def is_user_blocked(user_id: int) -> bool:
@@ -357,8 +326,6 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None):
                 if isinstance(u, types.UpdateMessageID)
             ]
 
-        await record_proof_view(user_id)
-
         if alert_event:
             try:
                 await alert_event.delete()
@@ -480,7 +447,7 @@ async def initial_vip_sync():
             {"_id": {"$nin": current_vip_ids}},
             {"$set": {"is_vip": False}}
         )
-        logger.info(f"Initial VIP sync complete: {len(current_vip_ids)} active VIP members synced.")
+        logger.info(f"Initial VIP sync complete: {len(current_vip_ids)} VIP members synced.")
     except Exception as e:
         logger.warning(f"Initial VIP sync skipped/warning: {e}")
 
@@ -647,31 +614,69 @@ async def cmd_settings(event):
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
     proof_ids = await get_setting("proof_msg_ids", [])
 
-    seven_days_ago = datetime.now(timezone.utc) - timedelta(days=7)
     active_users_count = await users_col.count_documents({
-        "last_active": {"$gte": seven_days_ago},
+        "started_bot": True,
         "is_blocked": {"$ne": True}
     })
-    total_users_count = await users_col.count_documents({})
     vip_count = await users_col.count_documents({"is_vip": True})
     blocked_count = await users_col.count_documents({"is_blocked": True})
 
-    today_key = get_today_key()
-    today_proof_doc = await stats_col.find_one({"_id": f"proofs_{today_key}"}) or {}
-    today_proof_views = today_proof_doc.get("views", 0)
-    today_proof_users = len(today_proof_doc.get("unique_users", []))
-
     summary = (
-        f"⚙️ **Current Bot Settings & Stats**\n\n"
+        f"⚙️ **Current Bot Settings**\n\n"
         f"💎 **VIP Details:**\n{vip_text}\n\n"
         f"🏦 **Bank Details:**\n{bank_text}\n\n"
         f"🖼 **Saved Proof Images:** {len(proof_ids)}\n"
-        f"👀 **Today's Proof Views ({today_key}):** {today_proof_views} views ({today_proof_users} users)\n"
-        f"🟢 **Active Users (7d):** {active_users_count} / {total_users_count}\n"
-        f"👑 **Current VIP Members:** {vip_count}\n"
+        f"🤖 **Active Users:** {active_users_count}\n"
+        f"👑 **VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}"
     )
     await event.reply(summary, parse_mode="md")
+
+
+@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/broadcast(?:\s+([\s\S]+))?$"))
+async def cmd_broadcast(event):
+    text = event.pattern_match.group(1)
+    if not text and event.is_reply:
+        reply_msg = await event.get_reply_message()
+        text = reply_msg.text if reply_msg else None
+
+    if not text:
+        await event.reply(USER_BROADCAST_USAGE_TEXT)
+        return
+
+    status_msg = await event.reply(USER_BROADCAST_START_TEXT)
+    sent = 0
+    blocked_removed = 0
+    other_failed = 0
+
+    query = {
+        "started_bot": True,
+        "is_vip": {"$ne": True},
+        "is_blocked": {"$ne": True}
+    }
+
+    async for user_doc in users_col.find(query):
+        uid = user_doc["_id"]
+        if uid == ADMIN_ID:
+            continue
+        try:
+            await bot.send_message(uid, text.strip(), parse_mode="md")
+            sent += 1
+            await asyncio.sleep(0.05)
+        except (UserIsBlockedError, InputUserDeactivatedError, PeerIdInvalidError):
+            await users_col.delete_one({"_id": uid})
+            await cancel_payment_reminder(uid)
+            blocked_removed += 1
+        except Exception:
+            other_failed += 1
+
+    report = (
+        f"✅ **Broadcast Report**\n"
+        f"• Success: {sent}\n"
+        f"• Bot Blocked (Removed): {blocked_removed}\n"
+        f"• Failed: {other_failed}"
+    )
+    await status_msg.edit(report, parse_mode="md")
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/vipbroadcast(?:\s+([\s\S]+))?$"))
@@ -682,10 +687,10 @@ async def cmd_vipbroadcast(event):
         text = reply_msg.text if reply_msg else None
 
     if not text:
-        await event.reply(BROADCAST_USAGE_TEXT)
+        await event.reply(VIP_BROADCAST_USAGE_TEXT)
         return
 
-    status_msg = await event.reply(BROADCAST_START_TEXT)
+    status_msg = await event.reply(VIP_BROADCAST_START_TEXT)
     sent = 0
     failed = 0
 
@@ -698,7 +703,7 @@ async def cmd_vipbroadcast(event):
         except Exception:
             failed += 1
 
-    await status_msg.edit(f"✅ **Broadcast Done**\n• Sent: {sent}\n• Failed: {failed}")
+    await status_msg.edit(f"✅ **VIP Broadcast Report**\n• Success: {sent}\n• Failed/Blocked: {failed}", parse_mode="md")
 
 
 # ---------------- 4. USER /start (WITH DEEP LINKS) & INLINE CALLBACKS ----------------
@@ -714,8 +719,12 @@ async def start_command_check(event):
     if sender and await is_user_blocked(sender.id):
         raise events.StopPropagation
 
-    if sender:
-        await track_user_activity(sender.id, getattr(sender, "first_name", "User"))
+    if sender and sender.id != ADMIN_ID:
+        await users_col.update_one(
+            {"_id": sender.id},
+            {"$set": {"started_bot": True, "name": getattr(sender, "first_name", "User")}},
+            upsert=True
+        )
 
     param = parts[1].lower() if len(parts) > 1 else ""
 
@@ -742,8 +751,6 @@ async def callback_handler(event):
 
     if await is_user_blocked(user_id):
         return
-
-    await track_user_activity(user_id, getattr(sender, "first_name", None))
 
     # ---- USER BUTTONS ----
     if data == "main_menu":
@@ -871,8 +878,6 @@ async def private_message_router(event):
 
     if user_doc.get("is_blocked", False):
         return
-
-    await track_user_activity(user_id, getattr(sender, "first_name", "User"))
 
     awaiting_slip = user_doc.get("awaiting_slip", False)
 
@@ -1013,7 +1018,7 @@ async def setup_bot_commands():
             ]
         ))
 
-        # Admin sees clean management & quick-send commands
+        # Admin sees clean management & quick-send commands (/block & /unblock hidden from menu)
         admin_peer = await bot.get_input_entity(ADMIN_ID)
         await bot(functions.bots.SetBotCommandsRequest(
             scope=types.BotCommandScopePeer(peer=admin_peer),
@@ -1022,9 +1027,8 @@ async def setup_bot_commands():
                 types.BotCommand(command="start", description="Open Main Menu"),
                 types.BotCommand(command="sendbank", description="Send Bank Details (Reply)"),
                 types.BotCommand(command="sendlink", description="Send VIP Invite Link (Reply)"),
-                types.BotCommand(command="block", description="Block User (Reply)"),
-                types.BotCommand(command="unblock", description="Unblock User (Reply)"),
                 types.BotCommand(command="settings", description="View Settings & Stats"),
+                types.BotCommand(command="broadcast", description="Broadcast to Active Users"),
                 types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
             ]
         ))
