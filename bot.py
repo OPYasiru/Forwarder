@@ -23,16 +23,24 @@ ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
 MONGO_URI = os.environ.get("MONGO_URI", "")
 PORT = int(os.environ.get("PORT", 10000))
 
-# ---------------- MONGODB SETUP ----------------
-mongo_client = AsyncIOMotorClient(MONGO_URI)
-db = mongo_client["vip_bot_db"]
-users_col = db["users"]
-settings_col = db["settings"]
-msg_map_col = db["msg_map"]
-del_queue_col = db["delete_queue"]
-reminder_col = db["payment_reminders"]
 
-# ---------------- DEFAULT TEXTS ----------------
+# ==============================================================================
+# ---------------- CUSTOMIZABLE MESSAGES & BUTTONS (EDIT HERE) -----------------
+# ==============================================================================
+
+# 1. /start Welcome Message
+WELCOME_TEXT = (
+    "**Choose an option below to get started.**\n\n"
+    "**Admin එක්ක Chat කරන්න msg එකක් දාන්න**"
+)
+
+# 2. Main Menu & Navigation Button Labels
+BTN_VIP_DETAILS = "💎 VIP Details"
+BTN_PAYMENT_PROOFS = "✅ Payment Proofs"
+BTN_REQUEST_BANK = "💳 Request Bank Details"
+BTN_BACK = "🔙 Back"
+
+# 3. Default VIP Details (Used if /setvip has not been run yet)
 DEFAULT_VIP_TEXT = (
     "**VIP Membership**\n"
     "• Full access to all exclusive videos & photos\n"
@@ -44,6 +52,7 @@ DEFAULT_VIP_TEXT = (
     "• මිල: රු. XXXX"
 )
 
+# 4. Default Bank Details (Used if /setbank has not been run yet)
 DEFAULT_BANK_TEXT = (
     "**Payment Details**\n"
     "Bank: XXXX\n"
@@ -51,15 +60,53 @@ DEFAULT_BANK_TEXT = (
     "Name: XXXX"
 )
 
-WELCOME_TEXT = (
-    "**Choose an option below to get started.**\n\n"
-    "**Admin එක්ක Chat කරන්න msg එකක් දාන්න**"
+# 5. Text appended below Bank Details when sent to user
+BANK_SLIP_INSTRUCTION = "**Payment එක කරලා slip එක (Photo/PDF) එවන්න.**"
+
+# 6. Message shown under Payment Proofs Album
+PROOFS_FOOTER_TEXT = "**මෙතන Proofs ටිකයි තියෙන්නෙ වැඩි විස්තර දැනගන්න msg එකක් දාන්න**"
+NO_PROOFS_ALERT_TEXT = "No payment proofs available right now."
+
+# 7. Reply shown after user clicks 'Request Bank Details'
+REQUEST_SENT_TEXT = (
+    "**Request sent!** 📩\n"
+    "**Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත.**"
 )
 
+# 8. Auto-reply when user sends their first normal message
+FIRST_MSG_AUTO_REPLY = (
+    "**Message received!** 🙋\n"
+    "**Admin ඉක්මනින්ම ඔයාව සම්බන්ධ කරගනීවි.**"
+)
+
+# 9. Auto-reply when user sends a Payment Slip (Photo or PDF)
+SLIP_RECEIVED_AUTO_REPLY = (
+    "**Slip received!** ✅\n"
+    "**Check කරපු ගමන් VIP link එක එවන්නම්."
+)
+
+# 10. Message sent along with the 1-use VIP Invite Link
+VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
+
+# 11. 24-Hour Auto-Reminder if slip is not sent after receiving Bank Details
+PAYMENT_REMINDER_24H_TEXT = "Payment එක කරනවද.. 👀"
+
+# ==============================================================================
+
+
+# ---------------- MONGODB SETUP ----------------
+mongo_client = AsyncIOMotorClient(MONGO_URI)
+db = mongo_client["vip_bot_db"]
+users_col = db["users"]
+settings_col = db["settings"]
+msg_map_col = db["msg_map"]
+del_queue_col = db["delete_queue"]
+reminder_col = db["payment_reminders"]
+
 MAIN_BUTTONS = [
-    [Button.inline("💎 VIP Details", b"vip_details")],
-    [Button.inline("✅ Payment Proofs", b"payment_proofs")],
-    [Button.inline("💳 Request Bank Details", b"req_pay")]
+    [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
+    [Button.inline(BTN_PAYMENT_PROOFS, b"payment_proofs")],
+    [Button.inline(BTN_REQUEST_BANK, b"req_pay")]
 ]
 
 # ---------------- TELETHON CLIENT ----------------
@@ -123,10 +170,7 @@ def format_user_link(user):
 
 async def send_bank_details_to_user(target_id: int):
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
-    full_bank_msg = (
-        f"{bank_text}\n\n"
-        "**Payment එක කරලා slip එක (photo/PDF) එවන්න.**"
-    )
+    full_bank_msg = f"{bank_text}\n\n{BANK_SLIP_INSTRUCTION}"
     sent_bank = await bot.send_message(
         target_id,
         full_bank_msg,
@@ -162,7 +206,7 @@ async def send_vip_invite_to_user(target_id: int):
 
     await bot.send_message(
         target_id,
-        f"Payment confirmed!\n{invite_link}",
+        f"{VIP_LINK_CONFIRMED_TEXT}\n{invite_link}",
         link_preview=False
     )
     await cancel_payment_reminder(target_id)
@@ -460,15 +504,15 @@ async def callback_handler(event):
     elif data == "vip_details":
         vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         btns = [
-            [Button.inline("💳 Request Bank Details", b"req_pay")],
-            [Button.inline("🔙 Back", b"main_menu")]
+            [Button.inline(BTN_REQUEST_BANK, b"req_pay")],
+            [Button.inline(BTN_BACK, b"main_menu")]
         ]
         await event.edit(vip_text, buttons=btns, parse_mode="md")
 
     elif data == "payment_proofs":
         proof_ids = await get_setting("proof_msg_ids", [])
         if not proof_ids:
-            await event.answer("No payment proofs available right now.", alert=True)
+            await event.answer(NO_PROOFS_ALERT_TEXT, alert=True)
             return
 
         await event.answer()
@@ -476,7 +520,7 @@ async def callback_handler(event):
             proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
             valid_msgs = [m for m in proof_msgs if m and m.media]
             if not valid_msgs:
-                await bot.send_message(user_id, "No payment proofs available right now.")
+                await bot.send_message(user_id, NO_PROOFS_ALERT_TEXT)
                 return
 
             sent_ids = []
@@ -521,12 +565,12 @@ async def callback_handler(event):
 
             ids_str = ",".join(map(str, sent_ids))
             footer_btns = [
-                [Button.inline("💳 Request Bank Details", f"req_pay_proofs_{ids_str}".encode())],
-                [Button.inline("🔙 Back", f"back_proofs_{ids_str}".encode())]
+                [Button.inline(BTN_REQUEST_BANK, f"req_pay_proofs_{ids_str}".encode())],
+                [Button.inline(BTN_BACK, f"back_proofs_{ids_str}".encode())]
             ]
             footer_msg = await bot.send_message(
                 user_id,
-                "මෙතන Proofs ටිකයි තියෙන්නෙ",
+                PROOFS_FOOTER_TEXT,
                 buttons=footer_btns
             )
 
@@ -545,11 +589,7 @@ async def callback_handler(event):
             ids_part = data.replace("req_pay_proofs_", "", 1)
             await delete_proof_album_ids(user_id, ids_part)
 
-        req_text = (
-            "Request sent! Admin will send payment details shortly.\n"
-            "ඉල්ලීම යොමු කළා! Admin විසින් ඉක්මනින් Payment විස්තර එවනු ඇත."
-        )
-        await event.edit(req_text, buttons=[[Button.inline("🔙 Back", b"main_menu")]])
+        await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]])
 
         user_link = format_user_link(sender)
         admin_notif = f"🔔 **New Payment Request**\n👤 User: {user_link}"
@@ -702,10 +742,7 @@ async def private_message_router(event):
         })
 
         if not user_doc.get("slip_confirmed", False):
-            await event.respond(
-                "Slip received! We'll verify and send your VIP link soon.\n"
-                "Slip එක ලැබුණා! Check කරපු ගමන් VIP link එක එවන්නම්."
-            )
+            await event.respond(SLIP_RECEIVED_AUTO_REPLY)
             await users_col.update_one(
                 {"_id": user_id},
                 {"$set": {"slip_confirmed": True}},
@@ -720,10 +757,7 @@ async def private_message_router(event):
         last_reply = last_reply.replace(tzinfo=timezone.utc)
 
     if not last_reply or (now - last_reply) > timedelta(hours=12):
-        await event.respond(
-            "Message received! Admin will reply to you shortly.\n\n"
-            "පණිවිඩය ලැබුණා! Admin ඉක්මනින් reply කරයි."
-        )
+        await event.respond(FIRST_MSG_AUTO_REPLY)
         await users_col.update_one(
             {"_id": user_id},
             {"$set": {"last_auto_reply": now}},
@@ -761,7 +795,7 @@ async def payment_reminder_worker():
                 user_doc = await users_col.find_one({"_id": user_id}) or {}
                 if user_doc.get("awaiting_slip", False) and not user_doc.get("is_vip", False):
                     try:
-                        await bot.send_message(user_id, "Payment එක කරනවද")
+                        await bot.send_message(user_id, PAYMENT_REMINDER_24H_TEXT)
                         logger.info(f"Sent 24h payment reminder to {user_id}")
                     except Exception as e:
                         logger.warning(f"Reminder send failed for {user_id}: {e}")
