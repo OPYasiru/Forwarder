@@ -2,7 +2,7 @@ import os
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from aiohttp import web
+from aiohttp import web, ClientSession
 from motor.motor_asyncio import AsyncIOMotorClient
 from telethon import TelegramClient, events, Button, functions, types
 from telethon.errors import (
@@ -159,30 +159,53 @@ awaiting_proofs = False
 proof_collect_list = []
 proof_collect_task = None
 
-# In-memory spam tracker: {user_id: [timestamp1, timestamp2, ...]}
 spam_tracker = {}
 
 
-# ---------------- DATABASE INDEXES (10x-50x QUERY SPEED) ----------------
+# ---------------- DATABASE INDEXES ----------------
 async def setup_indexes():
     try:
-        # msg_map indexes for instant reply, edit, delete, and reaction lookups
         await msg_map_col.create_index("admin_msg_id", sparse=True)
         await msg_map_col.create_index("admin_reply_id", sparse=True)
         await msg_map_col.create_index([("user_id", 1), ("user_msg_id", 1)], sparse=True)
-        # Auto-delete msg_map entries older than 60 days (5184000s) to keep DB lightweight
         await msg_map_col.create_index("created_at", expireAfterSeconds=5184000)
 
-        # users index for instant broadcast & settings counts
         await users_col.create_index([("started_bot", 1), ("is_vip", 1), ("is_blocked", 1)])
-
-        # background worker indexes
         await del_queue_col.create_index("delete_at")
         await reminder_col.create_index([("remind_at", 1), ("sent", 1)])
 
         logger.info("MongoDB indexes configured successfully.")
     except Exception as e:
         logger.warning(f"Index setup warning: {e}")
+
+
+# ---------------- ENABLE REACTION UPDATES ON TELEGRAM SERVER ----------------
+async def enable_reaction_updates():
+    """Registers allowed_updates including message_reaction so Telegram pushes reaction events."""
+    try:
+        url = f"https://api.telegram.org/bot{BOT_TOKEN}/deleteWebhook"
+        payload = {"drop_pending_updates": False}
+        async with ClientSession() as session:
+            await session.post(url, json=payload)
+            get_url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
+            await session.post(get_url, json={
+                "timeout": 0,
+                "limit": 1,
+                "allowed_updates": [
+                    "message",
+                    "edited_message",
+                    "channel_post",
+                    "edited_channel_post",
+                    "message_reaction",
+                    "message_reaction_count",
+                    "callback_query",
+                    "chat_member",
+                    "my_chat_member"
+                ]
+            })
+        logger.info("Reaction updates registered with Telegram API.")
+    except Exception as e:
+        logger.warning(f"Reaction registration warning: {e}")
 
 
 # ---------------- HELPER FUNCTIONS ----------------
@@ -271,7 +294,7 @@ async def send_bank_details_to_user(target_id: int):
     )
 
 
-async def send_vip_invite_to_user(target_id: int):
+async def send_vip_invite_to_user(target_id: int, admin_ref_msg_id: int = None):
     target_entity = await bot.get_entity(target_id)
     target_link = format_user_link(target_entity)
 
@@ -300,7 +323,14 @@ async def send_vip_invite_to_user(target_id: int):
         {"$set": {"awaiting_slip": False, "vip_link_sent": True}},
         upsert=True
     )
-    return target_link, sent_link_msg.id
+    if admin_ref_msg_id:
+        await msg_map_col.insert_one({
+            "admin_reply_id": admin_ref_msg_id,
+            "user_id": target_id,
+            "user_msg_id": sent_link_msg.id,
+            "created_at": datetime.now(timezone.utc)
+        })
+    return target_link
 
 
 async def delete_proof_album_ids(user_id: int, ids_part: str):
@@ -611,7 +641,7 @@ async def cmd_sendlink(event):
 
     target_id = mapping["user_id"]
     try:
-        target_link, _ = await send_vip_invite_to_user(target_id)
+        target_link = await send_vip_invite_to_user(target_id, admin_ref_msg_id=event.message.id)
         await event.reply(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
     except Exception as e:
         await event.reply(f"{ADMIN_LINK_ERROR} {e}")
@@ -966,7 +996,7 @@ async def callback_handler(event):
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
-            target_link, _ = await send_vip_invite_to_user(target_id)
+            target_link = await send_vip_invite_to_user(target_id, admin_ref_msg_id=event.message_id)
             await event.edit(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
@@ -1172,7 +1202,6 @@ async def private_message_router(event):
     if user_doc.get("is_blocked", False):
         return
 
-    # Group user media albums together
     if event.message.grouped_id:
         key = (user_id, event.message.grouped_id)
         user_album_buffer.setdefault(key, []).append(event.message)
@@ -1191,7 +1220,6 @@ async def private_message_router(event):
 
     is_slip_file = bool(awaiting_slip and (event.photo or is_pdf))
 
-    # Check if user swipe-replied to a specific message from Admin
     reply_to_admin_id = None
     if event.is_reply and event.message.reply_to_msg_id:
         ref_map = await msg_map_col.find_one({
@@ -1201,10 +1229,8 @@ async def private_message_router(event):
         if ref_map:
             reply_to_admin_id = ref_map.get("admin_reply_id") or ref_map.get("admin_msg_id")
 
-    # Forward message to Admin (Livegram style)
     try:
         if reply_to_admin_id:
-            # Send as direct reply to the referenced message in Admin chat
             user_link = format_user_link(sender)
             if has_real_media(event):
                 sent_ref = await bot.send_file(
@@ -1262,7 +1288,6 @@ async def private_message_router(event):
             "created_at": datetime.now(timezone.utc)
         })
 
-    # If user sent a payment slip (Photo or PDF) after receiving bank details
     if is_slip_file:
         await cancel_payment_reminder(user_id)
         user_link = format_user_link(sender)
@@ -1287,7 +1312,6 @@ async def private_message_router(event):
             )
         return
 
-    # First normal message auto-reply (resets after 12 hours of inactivity)
     now = datetime.now(timezone.utc)
     last_reply = user_doc.get("last_auto_reply")
     if last_reply and last_reply.tzinfo is None:
@@ -1309,7 +1333,6 @@ async def two_way_edit_sync_handler(event):
     if not sender:
         return
 
-    # 1. Admin edited their reply -> update User's message
     if sender.id == ADMIN_ID:
         mapping = await msg_map_col.find_one({"admin_reply_id": event.message.id})
         if not mapping:
@@ -1325,7 +1348,6 @@ async def two_way_edit_sync_handler(event):
             logger.warning(f"Could not sync admin edit to user: {e}")
         return
 
-    # 2. User edited their message -> notify/update Admin chat
     user_id = sender.id
     mapping = await msg_map_col.find_one({
         "user_id": user_id,
@@ -1338,10 +1360,8 @@ async def two_way_edit_sync_handler(event):
     user_link = format_user_link(sender)
     edited_text = f"✏️ **Edited by {user_link}:**\n{event.text or '[Media]'}"
     try:
-        # Try direct edit (works if fallback message was sent by bot)
         await bot.edit_message(ADMIN_ID, mapping["admin_msg_id"], edited_text, parse_mode="md")
     except Exception:
-        # Forwarded messages cannot be edited by bot -> reply to the original forwarded msg
         try:
             sent_edit = await bot.send_message(
                 ADMIN_ID,
@@ -1359,8 +1379,8 @@ async def two_way_edit_sync_handler(event):
             logger.warning(f"Could not sync user edit to admin: {e}")
 
 
-# ---- ADMIN DELETE SYNC ----
-@bot.on(events.MessageDeleted())
+# ---- ADMIN DELETE SYNC ("Delete for me" deletes for user too) ----
+@bot.on(events.MessageDeleted(chats=ADMIN_ID))
 async def admin_reply_deleted_handler(event):
     if not event.deleted_ids:
         return
@@ -1384,14 +1404,12 @@ async def two_way_reaction_sync_handler(event):
         chat_uid = peer.user_id
         msg_id = event.msg_id
 
-        # Extract the latest emoji reaction (empty list means reaction was removed)
         reactions = []
         for r in event.new_reaction:
             if isinstance(r, types.ReactionEmoji):
                 reactions.append(types.ReactionEmoji(emoticon=r.emoticon))
 
         if chat_uid == ADMIN_ID:
-            # Admin reacted to a user's forwarded message -> react on User's original message
             mapping = await msg_map_col.find_one({"admin_msg_id": msg_id})
             if mapping and mapping.get("user_msg_id"):
                 await bot(functions.messages.SendReactionRequest(
@@ -1400,7 +1418,6 @@ async def two_way_reaction_sync_handler(event):
                     reaction=reactions
                 ))
         else:
-            # User reacted to Admin's reply -> react on Admin's message
             mapping = await msg_map_col.find_one({
                 "user_id": chat_uid,
                 "user_msg_id": msg_id
@@ -1467,7 +1484,6 @@ async def payment_reminder_worker():
 # ---------------- 7. BOT COMMAND MENUS & WEB SERVER ----------------
 async def setup_bot_commands():
     try:
-        # Normal users see ONLY /start
         await bot(functions.bots.SetBotCommandsRequest(
             scope=types.BotCommandScopeDefault(),
             lang_code="",
@@ -1476,7 +1492,6 @@ async def setup_bot_commands():
             ]
         ))
 
-        # Admin sees clean management & quick-send commands (/block & /unblock hidden from menu)
         admin_peer = await bot.get_input_entity(ADMIN_ID)
         await bot(functions.bots.SetBotCommandsRequest(
             scope=types.BotCommandScopePeer(peer=admin_peer),
@@ -1512,6 +1527,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
+    await enable_reaction_updates()
     await bot.start(bot_token=BOT_TOKEN)
     logger.info("Bot connected to Telegram!")
 
