@@ -252,6 +252,83 @@ async def delete_proof_album_ids(user_id: int, ids_part: str):
         logger.warning(f"Could not delete proof album messages: {e}")
 
 
+async def send_payment_proofs_to_user(user_id: int, alert_event=None):
+    proof_ids = await get_setting("proof_msg_ids", [])
+    if not proof_ids:
+        if alert_event:
+            await alert_event.answer(NO_PROOFS_ALERT_TEXT, alert=True)
+        else:
+            await bot.send_message(user_id, NO_PROOFS_ALERT_TEXT)
+        return
+
+    if alert_event:
+        await alert_event.answer()
+
+    try:
+        proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
+        valid_msgs = [m for m in proof_msgs if m and m.media]
+        if not valid_msgs:
+            await bot.send_message(user_id, NO_PROOFS_ALERT_TEXT)
+            return
+
+        sent_ids = []
+        if len(valid_msgs) == 1:
+            sent_msg = await bot.send_file(
+                user_id,
+                valid_msgs[0].media,
+                noforwards=True
+            )
+            sent_ids = [sent_msg.id]
+        else:
+            multi_media = []
+            for m in valid_msgs:
+                input_media = types.InputMediaPhoto(
+                    id=types.InputPhoto(
+                        id=m.photo.id,
+                        access_hash=m.photo.access_hash,
+                        file_reference=m.photo.file_reference
+                    )
+                )
+                multi_media.append(
+                    types.InputSingleMedia(
+                        media=input_media,
+                        message=""
+                    )
+                )
+
+            res = await bot(functions.messages.SendMultiMediaRequest(
+                peer=user_id,
+                multi_media=multi_media,
+                noforwards=True
+            ))
+            sent_ids = [
+                u.id for u in res.updates
+                if isinstance(u, types.UpdateMessageID)
+            ]
+
+        if alert_event:
+            try:
+                await alert_event.delete()
+            except Exception:
+                pass
+
+        ids_str = ",".join(map(str, sent_ids))
+        footer_btns = [
+            [Button.inline(BTN_REQUEST_BANK, f"req_pay_proofs_{ids_str}".encode())],
+            [Button.inline(BTN_BACK, f"back_proofs_{ids_str}".encode())]
+        ]
+        footer_msg = await bot.send_message(
+            user_id,
+            PROOFS_FOOTER_TEXT,
+            buttons=footer_btns
+        )
+
+        all_to_delete = sent_ids + [footer_msg.id]
+        await schedule_delete(user_id, all_to_delete, hours=3)
+    except Exception as e:
+        logger.error(f"Error sending payment proofs: {e}")
+
+
 # ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
 async def process_db_album(grouped_id):
     await asyncio.sleep(2.5)
@@ -496,10 +573,13 @@ async def cmd_vipbroadcast(event):
     await status_msg.edit(f"✅ **Broadcast Done**\n• Sent: {sent}\n• Failed: {failed}")
 
 
-# ---------------- 4. USER /start & INLINE BUTTON CALLBACKS ----------------
+# ---------------- 4. USER /start (WITH DEEP LINKS) & INLINE CALLBACKS ----------------
 @bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def start_command_check(event):
-    if not event.text or event.text.strip().split()[0] != "/start":
+    if not event.text:
+        return
+    parts = event.text.strip().split()
+    if parts[0] != "/start":
         return
 
     sender = await event.get_sender()
@@ -510,7 +590,20 @@ async def start_command_check(event):
             upsert=True
         )
 
-    await event.respond(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
+    param = parts[1].lower() if len(parts) > 1 else ""
+
+    if param == "proofs":
+        await send_payment_proofs_to_user(sender.id)
+    elif param == "vip":
+        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+        btns = [
+            [Button.inline(BTN_REQUEST_BANK, b"req_pay")],
+            [Button.inline(BTN_BACK, b"main_menu")]
+        ]
+        await event.respond(vip_text, buttons=btns, parse_mode="md")
+    else:
+        await event.respond(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
+
     raise events.StopPropagation
 
 
@@ -533,74 +626,7 @@ async def callback_handler(event):
         await event.edit(vip_text, buttons=btns, parse_mode="md")
 
     elif data == "payment_proofs":
-        proof_ids = await get_setting("proof_msg_ids", [])
-        if not proof_ids:
-            await event.answer(NO_PROOFS_ALERT_TEXT, alert=True)
-            return
-
-        await event.answer()
-        try:
-            proof_msgs = await bot.get_messages(ADMIN_ID, ids=proof_ids)
-            valid_msgs = [m for m in proof_msgs if m and m.media]
-            if not valid_msgs:
-                await bot.send_message(user_id, NO_PROOFS_ALERT_TEXT)
-                return
-
-            sent_ids = []
-            if len(valid_msgs) == 1:
-                sent_msg = await bot.send_file(
-                    user_id,
-                    valid_msgs[0].media,
-                    noforwards=True
-                )
-                sent_ids = [sent_msg.id]
-            else:
-                multi_media = []
-                for m in valid_msgs:
-                    input_media = types.InputMediaPhoto(
-                        id=types.InputPhoto(
-                            id=m.photo.id,
-                            access_hash=m.photo.access_hash,
-                            file_reference=m.photo.file_reference
-                        )
-                    )
-                    multi_media.append(
-                        types.InputSingleMedia(
-                            media=input_media,
-                            message=""
-                        )
-                    )
-
-                res = await bot(functions.messages.SendMultiMediaRequest(
-                    peer=user_id,
-                    multi_media=multi_media,
-                    noforwards=True
-                ))
-                sent_ids = [
-                    u.id for u in res.updates
-                    if isinstance(u, types.UpdateMessageID)
-                ]
-
-            try:
-                await event.delete()
-            except Exception:
-                pass
-
-            ids_str = ",".join(map(str, sent_ids))
-            footer_btns = [
-                [Button.inline(BTN_REQUEST_BANK, f"req_pay_proofs_{ids_str}".encode())],
-                [Button.inline(BTN_BACK, f"back_proofs_{ids_str}".encode())]
-            ]
-            footer_msg = await bot.send_message(
-                user_id,
-                PROOFS_FOOTER_TEXT,
-                buttons=footer_btns
-            )
-
-            all_to_delete = sent_ids + [footer_msg.id]
-            await schedule_delete(user_id, all_to_delete, hours=3)
-        except Exception as e:
-            logger.error(f"Error sending payment proofs: {e}")
+        await send_payment_proofs_to_user(user_id, alert_event=event)
 
     elif data.startswith("back_proofs_"):
         ids_part = data.replace("back_proofs_", "", 1)
