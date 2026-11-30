@@ -32,6 +32,11 @@ MONGO_URI = os.environ.get("MONGO_URI", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 PORT = int(os.environ.get("PORT", 10000))
 
+# Sri Lanka Timezone (UTC +5:30)
+SL_TZ = timezone(timedelta(hours=5, minutes=30))
+NIGHT_START_HOUR = 20  # 8:00 PM SL Time -> Auto ON
+NIGHT_END_HOUR = 6     # 6:00 AM SL Time -> Auto OFF
+
 
 # ==============================================================================
 # ---------------- CUSTOMIZABLE MESSAGES & BUTTONS (EDIT HERE) -----------------
@@ -165,6 +170,31 @@ media_collect_task = None
 spam_tracker = {}
 
 
+# ---------------- SRI LANKA TIME HELPERS ----------------
+def get_sl_now() -> datetime:
+    return datetime.now(SL_TZ)
+
+
+def is_sl_night_window(sl_dt: datetime = None) -> bool:
+    """Returns True between 8:00 PM (20:00) and 6:00 AM (06:00) Sri Lanka Time."""
+    if sl_dt is None:
+        sl_dt = get_sl_now()
+    return sl_dt.hour >= NIGHT_START_HOUR or sl_dt.hour < NIGHT_END_HOUR
+
+
+def get_current_schedule_period(sl_dt: datetime = None) -> str:
+    """Returns a unique period key so manual overrides remain respected until the next 8PM/6AM boundary."""
+    if sl_dt is None:
+        sl_dt = get_sl_now()
+    if sl_dt.hour >= NIGHT_START_HOUR:
+        return f"NIGHT_{sl_dt.strftime('%Y-%m-%d')}"
+    elif sl_dt.hour < NIGHT_END_HOUR:
+        prev_day = (sl_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+        return f"NIGHT_{prev_day}"
+    else:
+        return f"DAY_{sl_dt.strftime('%Y-%m-%d')}"
+
+
 # ---------------- DATABASE INDEXES ----------------
 async def setup_indexes():
     try:
@@ -216,9 +246,24 @@ async def set_setting(key, value):
     )
 
 
+async def sync_schedule_on_startup():
+    """Ensures AI Reply & Auto Send match SL time (8PM-6AM ON, 6AM-8PM OFF) if period changed while offline."""
+    sl_now = get_sl_now()
+    current_period = get_current_schedule_period(sl_now)
+    last_period = await get_setting("last_schedule_period", None)
+
+    if last_period != current_period:
+        night_active = is_sl_night_window(sl_now)
+        await set_setting("ai_enabled", night_active)
+        await set_setting("auto_send_enabled", night_active)
+        await set_setting("last_schedule_period", current_period)
+        logger.info(f"Startup schedule synced ({current_period}): AI & Auto-Send = {night_active}")
+
+
 async def build_control_panel():
-    ai_on = await get_setting("ai_enabled", True)
-    auto_send_on = await get_setting("auto_send_enabled", False)
+    default_state = is_sl_night_window()
+    ai_on = await get_setting("ai_enabled", default_state)
+    auto_send_on = await get_setting("auto_send_enabled", default_state)
     reminder_on = await get_setting("reminder_enabled", True)
     proof_ids = await get_setting("proof_msg_ids", [])
     sample_ids = await get_setting("sample_msg_ids", [])
@@ -233,9 +278,11 @@ async def build_control_panel():
     ai_badge = "🟢 ON" if ai_on else "🔴 OFF"
     auto_badge = "🟢 ON" if auto_send_on else "🔴 OFF"
     rem_badge = "🟢 ON" if reminder_on else "🔴 OFF"
+    sl_time_str = get_sl_now().strftime("%I:%M %p")
 
     text = (
-        f"⚙️ **Bot Control Panel**\n\n"
+        f"⚙️ **Bot Control Panel**\n"
+        f"🕒 **SL Time:** {sl_time_str} _(Auto: 8 PM – 6 AM)_\n\n"
         f"🤖 **Active Users:** {active_users_count}\n"
         f"👑 **VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}\n"
@@ -305,7 +352,17 @@ def format_user_link(user):
     return f"[{safe_name}](tg://user?id={user.id})"
 
 
-async def send_bank_details_to_user(target_id: int):
+async def send_bank_details_to_user(target_id: int) -> bool:
+    """Sends bank details safely with anti-duplicate cooldown (20 seconds)."""
+    now = datetime.now(timezone.utc)
+    user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1}) or {}
+    last_bank = user_doc.get("last_bank_sent")
+    if last_bank and last_bank.tzinfo is None:
+        last_bank = last_bank.replace(tzinfo=timezone.utc)
+
+    if last_bank and (now - last_bank) < timedelta(seconds=20):
+        return False
+
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
     full_bank_msg = f"{bank_text}\n\n{BANK_SLIP_INSTRUCTION}"
     sent_bank = await bot.send_message(
@@ -321,10 +378,12 @@ async def send_bank_details_to_user(target_id: int):
         {"$set": {
             "awaiting_buy_confirm": False,
             "awaiting_slip": True,
-            "slip_confirmed": False
+            "slip_confirmed": False,
+            "last_bank_sent": now
         }},
         upsert=True
     )
+    return True
 
 
 async def send_vip_invite_to_user(target_id: int):
@@ -472,7 +531,7 @@ async def send_samples_to_user(user_id: int) -> bool:
     return False
 
 
-# ---------------- FREE GEMINI AI ENGINE (WITH 2026 MODEL FALLBACK) ----------------
+# ---------------- FREE GEMINI AI ENGINE (2026 MODELS + FALLBACK) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
     Calls Google Gemini Free API and returns:
@@ -483,7 +542,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
 
     vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     ai_rules = await get_setting("ai_rules", DEFAULT_AI_RULES)
-    auto_send_on = await get_setting("auto_send_enabled", False)
+    auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
     awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
 
@@ -492,10 +551,10 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "STRICT RULES:\n"
         "1. Reply VERY SHORT (maximum 1 to 2 short sentences). NEVER write long paragraphs.\n"
         "2. Match the user's language naturally (Sinhala, Singlish like 'ow bro', 'rs 500yi', or English).\n"
-        "3. Use ONLY the VIP Details and Channel Rules below. NEVER write bank account numbers in text.\n"
-        "4. If user asks what is inside VIP or asks for samples/screenshots ('mnwd tiyenne', 'sample ss dnna'), set send_samples=true and reply briefly.\n"
-        "5. ONLY when auto_send_enabled=True AND awaiting_buy_confirm=True AND user confirms they will pay NOW (e.g., 'ow', 'ow krnw', 'yes', 'dan dannam', 'karanawa'), set send_bank=true and reply briefly that bank details are sent.\n"
-        "6. If user is just chatting ('hi'), asking questions, or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
+        "3. Use ONLY the VIP Details and Channel Rules below. NEVER write bank account numbers in your reply text.\n"
+        "4. If user asks what is inside VIP or asks for samples/screenshots ('mnwd tiyenne', 'sample ss dnna', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
+        "5. If user asks for bank details/account number ('acc no', 'bank details', 'koo bank detail') OR confirms they want to join/pay NOW ('ow', 'ow krnw', 'yes', 'dan dannam', 'join wenna one'), set send_bank=true and reply briefly that bank details are sent.\n"
+        "6. If user is just saying 'hi' or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"CHANNEL RULES:\n{ai_rules}\n\n"
         f"STATE: auto_send_enabled={auto_send_on}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}\n\n"
@@ -503,9 +562,8 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     )
 
     models = [
-        "gemini-2.5-flash-lite",
-        "gemini-3-flash-preview",
         "gemini-3.5-flash-lite",
+        "gemini-3-flash-preview",
         "gemma-3-27b-it"
     ]
     payload = {
@@ -561,11 +619,11 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
             except Exception as e:
                 logger.warning(f"Gemini ({model_name}) error: {e}")
 
-    # Emergency Fallback if all API calls fail during buy confirmation
+    # Emergency Fallback if API is temporarily unreachable
     low_msg = user_message.lower().strip()
     if auto_send_on and awaiting_buy and low_msg in ("ow", "yes", "ow krnw", "ow karanawa", "dan dannam", "gannawa", "buy"):
         return {
-            "reply": "හරි bro, payment details එව්වා 👇",
+            "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
             "send_bank": True,
             "send_samples": False
         }
@@ -789,6 +847,8 @@ async def cmd_sendbank(event):
 
     target_id = mapping["user_id"]
     try:
+        # Force send even if recently sent when Admin triggers manually
+        await users_col.update_one({"_id": target_id}, {"$unset": {"last_bank_sent": ""}})
         await send_bank_details_to_user(target_id)
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
@@ -1108,7 +1168,7 @@ async def callback_handler(event):
             ids_part = data.replace("req_pay_proofs_", "", 1)
             await delete_proof_album_ids(user_id, ids_part)
 
-        auto_send_on = await get_setting("auto_send_enabled", False)
+        auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
         user_link = format_user_link(sender)
 
         if auto_send_on:
@@ -1152,10 +1212,10 @@ async def callback_handler(event):
     # ---- ADMIN CONTROL PANEL BUTTONS ----
     elif user_id == ADMIN_ID and data in ("toggle_ai", "toggle_autosend", "toggle_reminder", "refresh_panel"):
         if data == "toggle_ai":
-            curr = await get_setting("ai_enabled", True)
+            curr = await get_setting("ai_enabled", is_sl_night_window())
             await set_setting("ai_enabled", not curr)
         elif data == "toggle_autosend":
-            curr = await get_setting("auto_send_enabled", False)
+            curr = await get_setting("auto_send_enabled", is_sl_night_window())
             await set_setting("auto_send_enabled", not curr)
         elif data == "toggle_reminder":
             curr = await get_setting("reminder_enabled", True)
@@ -1225,6 +1285,7 @@ async def callback_handler(event):
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
+            await users_col.update_one({"_id": target_id}, {"$unset": {"last_bank_sent": ""}})
             await send_bank_details_to_user(target_id)
             target_entity = await bot.get_entity(target_id)
             target_link = format_user_link(target_entity)
@@ -1285,7 +1346,7 @@ async def process_admin_album(key):
 async def handle_slip_received(user_id: int, sender, user_doc: dict, reply_event=None):
     await cancel_payment_reminder(user_id)
     user_link = format_user_link(sender)
-    auto_send_on = await get_setting("auto_send_enabled", False)
+    auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
 
     if auto_send_on:
         try:
@@ -1595,7 +1656,8 @@ async def private_message_router(event):
 
     # 2. Check if AI Auto-Reply is active & Admin hasn't replied within last 2 hours
     now = datetime.now(timezone.utc)
-    ai_on = await get_setting("ai_enabled", True)
+    default_state = is_sl_night_window()
+    ai_on = await get_setting("ai_enabled", default_state)
     last_admin_reply = user_doc.get("last_admin_reply")
     if last_admin_reply and last_admin_reply.tzinfo is None:
         last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
@@ -1628,16 +1690,19 @@ async def private_message_router(event):
                         )
                         log_notes.append(f"🖼 **Auto-sent Samples to {user_link}**")
 
-            # STRICT FILTER: Auto-send Bank Details ONLY when Auto-Send is ON, user pressed request button, and confirmed buying now
-            auto_send_on = await get_setting("auto_send_enabled", False)
-            if (
-                auto_send_on
-                and wants_bank
-                and user_doc.get("awaiting_buy_confirm", False)
-                and not user_doc.get("awaiting_slip", False)
-            ):
-                await send_bank_details_to_user(user_id)
-                log_notes.append(f"{ADMIN_AUTO_BANK_TEXT} {user_link}")
+            # Dual-Check: Send Bank Details if Auto-Send is ON and AI flagged send_bank OR mentioned bank/payment details in reply
+            auto_send_on = await get_setting("auto_send_enabled", default_state)
+            low_reply = reply_text.lower()
+            ai_promised_bank = (
+                "bank detail" in low_reply
+                or "payment detail" in low_reply
+                or "acc no" in low_reply
+                or "account detail" in low_reply
+            )
+            if auto_send_on and (wants_bank or ai_promised_bank):
+                sent_now = await send_bank_details_to_user(user_id)
+                if sent_now:
+                    log_notes.append(f"{ADMIN_AUTO_BANK_TEXT} {user_link}")
 
             log_msg = await bot.send_message(
                 ADMIN_ID,
@@ -1666,7 +1731,38 @@ async def private_message_router(event):
         )
 
 
-# ---------------- 6. BACKGROUND WORKERS (SILENT DELETE & 24H REMINDER) ----------------
+# ---------------- 6. BACKGROUND WORKERS (SL SCHEDULE, SILENT DELETE & 24H REMINDER) ----------------
+async def sl_schedule_worker():
+    """Auto-switches AI Reply & Auto Send ON at 8:00 PM SL Time and OFF at 6:00 AM SL Time."""
+    while True:
+        try:
+            sl_now = get_sl_now()
+            current_period = get_current_schedule_period(sl_now)
+            last_period = await get_setting("last_schedule_period", None)
+
+            if last_period != current_period:
+                night_active = is_sl_night_window(sl_now)
+                await set_setting("ai_enabled", night_active)
+                await set_setting("auto_send_enabled", night_active)
+                await set_setting("last_schedule_period", current_period)
+
+                status_txt = "🟢 **ON** (Night Auto-Mode: 8:00 PM – 6:00 AM)" if night_active else "🔴 **OFF** (Day Manual-Mode: 6:00 AM – 8:00 PM)"
+                try:
+                    await bot.send_message(
+                        ADMIN_ID,
+                        f"🕒 **Schedule Update ({sl_now.strftime('%I:%M %p')} SL)**\n"
+                        f"🤖 AI Reply & ⚡ Auto Send: {status_txt}",
+                        parse_mode="md"
+                    )
+                except Exception:
+                    pass
+                logger.info(f"Schedule transitioned to {current_period}: AI & Auto-Send = {night_active}")
+        except Exception as e:
+            logger.error(f"SL schedule worker error: {e}")
+
+        await asyncio.sleep(30)
+
+
 async def auto_delete_worker():
     while True:
         try:
@@ -1765,8 +1861,10 @@ async def main():
     logger.info("Bot connected to Telegram!")
 
     await setup_indexes()
+    await sync_schedule_on_startup()
     await setup_bot_commands()
     await initial_vip_sync()
+    asyncio.create_task(sl_schedule_worker())
     asyncio.create_task(auto_delete_worker())
     asyncio.create_task(payment_reminder_worker())
 
