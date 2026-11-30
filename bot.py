@@ -83,10 +83,16 @@ DEFAULT_BANK_TEXT = (
     "Name: XXXX"
 )
 
-# 6. Default AI Rules / Channel Info
+# 6. Default AI Rules / Channel Info (Adult 18+ Private VIP Channel)
 DEFAULT_AI_RULES = (
-    "VIP Channel has exclusive photos & videos updated daily. "
-    "One-time payment for VIP access. Users can view payment proofs via the Payment Proofs button."
+    "You are a real, casual Sri Lankan 18+ private VIP channel admin chatting directly with users.\n"
+    "Rules:\n"
+    "- Read previous messages and current user state carefully before replying. Never repeat yourself or ask unrelated questions.\n"
+    "- Reply short (1-2 lines), natural, and match the user's language (Sinhala, Singlish, or English).\n"
+    "- Never put bank account numbers or VIP links in your reply text.\n"
+    "- Only send bank details if the user asks for bank/account details OR says yes after being asked if they are paying now.\n"
+    "- If a VIP link was already sent, never ask for payment or a slip again; tell them to join using the link sent.\n"
+    "- For unexpected/random questions, reply naturally without making up fake info. If the user says ok/bye/thanks to end the chat, close politely without pushing payment questions."
 )
 
 # 7. Text appended below Bank Details when sent to user
@@ -121,6 +127,7 @@ SOFT_REVIEW_SLIP_REPLY = (
     "Admin check karala ikmaninma VIP link eka ewannam, nathnam pahadili slip ekak aye danna."
 )
 ALREADY_VIP_REPLY = "ඔයා දැනටමත් VIP Channel එකේ ඉන්නවා bro 👑 Telegram chat list එකේ VIP Channel එක check කරන්න."
+LINK_ALREADY_SENT_REPLY = "Link eka kalin ewala thiyenne bro, uda thiyena link eken VIP channel ekata join wenna."
 
 VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
 PAYMENT_REMINDER_24H_TEXT = "Payment එක කරනවද.."
@@ -435,16 +442,31 @@ def extract_json_object(raw_text: str):
     return None
 
 
-def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool) -> bool:
-    """
-    Returns True ONLY when the user explicitly confirms they are paying/joining right now
-    (after being asked) OR directly asks for bank/account details.
-    """
+def is_closing_message(text: str) -> bool:
+    """Detects when a user is politely wrapping up or closing the conversation."""
     if not text:
         return False
     low = text.lower().strip()
+    closing_tokens = (
+        "than hode", "ehenm than", "ehenam than", "hri mchn", "hari mchn", "hari machan",
+        "passe balamu", "heta balamu", "passe krnm", "heta krnm", "bye", "good bye",
+        "tc bro", "take care", "thanks bro", "tnx bro", "thank you", "ela machan bye"
+    )
+    if any(tok in low for tok in closing_tokens):
+        return True
+    exact_closings = {"ok", "okay", "ok bro", "ok mchn", "hari", "hri", "ela", "ela bro", "thanks", "tnx", "hm", "hmm"}
+    return low in exact_closings
 
-    # Direct requests for bank/account details
+
+def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool, link_already_sent: bool) -> bool:
+    """
+    Returns True ONLY when the user has NOT already been given a VIP invite link,
+    and either explicitly asks for bank/account details OR says YES to a buy confirmation prompt.
+    """
+    if not text or link_already_sent:
+        return False
+    low = text.lower().strip()
+
     bank_phrases = (
         "acc no", "account no", "account number", "account details",
         "bank detail", "bank details", "payment detail", "payment details",
@@ -454,14 +476,13 @@ def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool) -> bool:
     if any(p in low for p in bank_phrases):
         return True
 
-    # Affirmative replies when bot already asked "VIP buy කරනවද? දැන් payment එක කරනවද?"
     if awaiting_buy:
         negatives = ("passe", "heta", "epaa", "epa", "ba", "baha", "na", "naha", "no", "later", "පස්සෙ", "හෙට", "එපා", "බෑ", "නෑ")
         if any(n in low for n in negatives):
             return False
 
         yes_phrases = (
-            "ow", "oww", "owww", "yes", "yep", "yeah", "ok", "okay", "hari", "ela",
+            "ow", "oww", "owww", "yes", "yep", "yeah", "hari", "ela",
             "dan dannam", "dan karanawa", "dan krnw", "ow krnw", "ow karanawa",
             "gannawa", "join wenna", "pay karanawa", "pay krnw", "karannam", "karanawa",
             "ඔව්", "ඔව්ව්", "හරි", "එල", "දැන් දාන්නම්", "දැන් කරන්නම්", "කරන්නම්", "ගන්නවා"
@@ -535,7 +556,6 @@ async def send_vip_invite_to_user(target_id: int):
     target_entity = await bot.get_entity(target_id)
     target_link = format_user_link(target_entity)
 
-    # 1. Block if already an active VIP member
     if await is_user_currently_vip(target_id):
         await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
         return target_link, "already_vip"
@@ -547,7 +567,6 @@ async def send_vip_invite_to_user(target_id: int):
     if link_expires_at and link_expires_at.tzinfo is None:
         link_expires_at = link_expires_at.replace(tzinfo=timezone.utc)
 
-    # 2. Reuse the exact same link until user joins VIP channel
     if existing_link and link_expires_at and link_expires_at > (now + timedelta(minutes=10)):
         await bot.send_message(
             target_id,
@@ -556,7 +575,6 @@ async def send_vip_invite_to_user(target_id: int):
         )
         return target_link, "reused"
 
-    # 3. Create single 1-time invite link valid for 24h
     raw_name = " ".join(
         filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
     ).strip()
@@ -577,6 +595,7 @@ async def send_vip_invite_to_user(target_id: int):
         link_preview=False
     )
     await cancel_payment_reminder(target_id)
+    # Clear awaiting_slip and mark vip_link_sent=True so bot never asks for a slip or payment again
     await users_col.update_one(
         {"_id": target_id},
         {"$set": {
@@ -770,7 +789,8 @@ async def verify_payment_slip_image(msg) -> bool:
 # ---------------- FREE GEMINI AI ENGINE (HUMAN-LIKE CONTEXT + STRICT BANK GATE) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
-    Calls Google Gemini Free API with sanitized alternating conversation history
+    Calls Google Gemini Free API with sanitized alternating conversation history,
+    full user state awareness (slip already paid, link already sent, VIP status),
     and instant failover across 2026 models.
     """
     if not GEMINI_API_KEY or not user_message:
@@ -781,32 +801,30 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
     awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
-    has_active_link = bool(user_doc.get("active_vip_link"))
+    link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
     is_vip = bool(user_doc.get("is_vip", False))
 
     system_prompt = (
-        "You are a friendly, natural Sri Lankan Telegram VIP channel admin chatting directly with a customer.\n"
+        "You are a friendly, natural Sri Lankan 18+ private VIP channel admin chatting directly with a customer.\n"
         "PERSONALITY & STYLE:\n"
-        "- Sound 100% like a real Sri Lankan human admin (casual, warm, concise — 1 to 2 short sentences max).\n"
-        "- Match the user's exact language/script: if they write in Sinhala Unicode ('ඔව්', 'කීයද'), reply in natural Sinhala; if Singlish ('ow bro', 'keeyada'), reply in Singlish; if English, reply in English.\n"
-        "- Read the full conversation history carefully so you never repeat yourself or give generic replies.\n"
+        "- Act like a real human admin: smart, adaptive, casual, warm, concise (1 to 2 short sentences max).\n"
+        "- Match the user's exact language/script (Sinhala Unicode, Singlish, or English).\n"
+        "- Read the conversation history and CURRENT STATE carefully before replying. Never repeat yourself or ask unrelated questions.\n"
         "- NEVER write bank account numbers or VIP invite links inside your reply text.\n\n"
-        "STRICT ACTION RULES:\n"
-        "1. send_bank=true ONLY IF:\n"
-        "   (a) The user explicitly asks for bank/account details ('acc no', 'bank details', 'account details', 'details danna'), OR\n"
-        "   (b) You/bot already asked if they are paying now (awaiting_buy_confirm=true) AND the user clearly says YES ('ow', 'ඔව්', 'yes', 'dan dannam', 'hari').\n"
-        "   -> If user just says 'mata join wenna one' or 'VIP ganna one' for the FIRST time without confirming payment yet, keep send_bank=false, set ask_buy_confirm=true, and ask if they are ready to make the payment now (e.g., 'Ela bro! Dan payment eka karanawada?').\n"
-        "   -> If user says they will pay later ('passe dannam', 'heta dannam'), keep send_bank=false.\n"
-        "2. send_samples=true IF user asks what content is inside VIP or asks for samples/previews ('sample', 'mnwd tiyenne', 'monawada thiyenne', 'aluth ewa watenawada').\n"
-        "3. send_proofs=true IF user asks for payment proofs ('proof', 'proofs nadda', 'proof balanna').\n"
-        "4. send_vip_link=true IF user already paid and asks for the VIP link again or says link isn't working.\n\n"
+        "CRITICAL STATE & ACTION RULES:\n"
+        "- If link_already_sent=true or is_vip=true: The user ALREADY submitted their slip and received their VIP invite link! NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to open the VIP invite link already sent above and join.\n"
+        "- If user says bye/ok/thanks/closing words ('hri mchn ehenm than hode bn', 'ok bro', 'passe balamu'): Close politely in 1 short line and do NOT ask payment or buy questions.\n"
+        "- send_bank=true ONLY IF link_already_sent=false AND is_vip=false AND ((a) user explicitly asks for bank/account details, OR (b) awaiting_buy_confirm=true AND user clearly says YES).\n"
+        "- If user wants to join/pay for the FIRST time without confirming payment yet, keep send_bank=false, set ask_buy_confirm=true, and ask if they are ready to make the payment now.\n"
+        "- send_samples=true IF user asks what content is inside or asks for samples/previews.\n"
+        "- send_proofs=true IF user asks for payment proofs.\n"
+        "- send_vip_link=true IF user already paid / has an active link and asks for the VIP link again or says link isn't working.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
-        f"CHANNEL RULES:\n{ai_rules}\n\n"
-        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, has_active_link={has_active_link}\n\n"
+        f"ADMIN AI RULES:\n{ai_rules}\n\n"
+        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n\n"
         'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
     )
 
-    # Merge consecutive same-role turns so Gemini API NEVER throws 400 Bad Request
     raw_history = list(user_doc.get("chat_history", [])[-8:])
     if not raw_history or raw_history[-1].get("role") != "user" or raw_history[-1].get("text") != user_message:
         raw_history.append({"role": "user", "text": user_message})
@@ -1171,7 +1189,7 @@ async def cmd_info(event):
         f"• **Username:** {username}\n"
         f"• **VIP Status:** {'👑 Active VIP' if doc.get('is_vip') else '🆓 Free User'}\n"
         f"• **Awaiting Slip:** {'⏳ Yes' if doc.get('awaiting_slip') else 'No'}\n"
-        f"• **Active Invite Link:** {'🔗 Yes' if doc.get('active_vip_link') else 'No'}\n"
+        f"• **Link Already Sent:** {'🔗 Yes' if (doc.get('vip_link_sent') or doc.get('active_vip_link')) else 'No'}\n"
         f"• **Blocked:** {'🚫 Yes' if doc.get('is_blocked') else 'No'}\n"
         f"• **First Seen:** {joined_str}"
     )
@@ -1620,7 +1638,6 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
     auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
 
     if auto_send_on:
-        # Soft-Review Mode: If photo slip is blurry/unclear, queue for admin with inline button
         if slip_msg and slip_msg.photo:
             await send_typing_safely(user_id)
             is_valid_slip = await verify_payment_slip_image(slip_msg)
@@ -1793,7 +1810,8 @@ async def process_user_album(key):
 async def process_merged_ai_messages(user_id: int):
     """
     Waits 3 seconds to merge rapid messages, locks during generation so new messages
-    never cancel an in-flight reply, and sends Bank Details ONLY upon explicit confirmation/request.
+    never cancel an in-flight reply, respects post-link/VIP state, handles closing chats,
+    and sends Bank Details ONLY upon explicit confirmation/request.
     """
     try:
         await asyncio.sleep(3.0)
@@ -1815,7 +1833,6 @@ async def process_merged_ai_messages(user_id: int):
         now = datetime.now(timezone.utc)
         user_doc = await users_col.find_one({"_id": user_id}) or {}
 
-        # Re-check if Admin replied within the last 15 minutes
         last_admin_reply = user_doc.get("last_admin_reply")
         if last_admin_reply and last_admin_reply.tzinfo is None:
             last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
@@ -1830,11 +1847,31 @@ async def process_merged_ai_messages(user_id: int):
             default_state = is_sl_night_window()
             auto_send_on = await get_setting("auto_send_enabled", default_state)
             awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
+            link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
+            is_vip = bool(user_doc.get("is_vip", False))
             low_user = combined_text.lower().strip()
+            closing_chat = is_closing_message(combined_text)
 
-            # Smart context-aware fallback ONLY if API fails/times out
             if not ai_result or not ai_result.get("reply"):
-                if auto_send_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy):
+                if is_vip or link_already_sent:
+                    ai_result = {
+                        "reply": "Uda ewala thiyena link eken VIP channel ekata join wenna bro.",
+                        "send_bank": False,
+                        "ask_buy_confirm": False,
+                        "send_samples": False,
+                        "send_proofs": False,
+                        "send_vip_link": False
+                    }
+                elif closing_chat:
+                    ai_result = {
+                        "reply": "Ela bro, mona hari one unoth msg ekak danna!",
+                        "send_bank": False,
+                        "ask_buy_confirm": False,
+                        "send_samples": False,
+                        "send_proofs": False,
+                        "send_vip_link": False
+                    }
+                elif auto_send_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent):
                     ai_result = {
                         "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
                         "send_bank": True,
@@ -1872,7 +1909,7 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 else:
                     ai_result = {
-                        "reply": "Ow bro kiyanna, VIP details dennamda?",
+                        "reply": "Ow bro kiyanna, VIP gana monawa hari danaganna oneda?",
                         "send_bank": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
@@ -1881,14 +1918,20 @@ async def process_merged_ai_messages(user_id: int):
                     }
 
             reply_text = ai_result["reply"]
-            delay_sec = min(3.2, max(1.5, len(reply_text) * 0.04))
-            await asyncio.sleep(delay_sec)
+            # Hard state guard: never send bank details or ask payment after VIP link was already sent
+            if link_already_sent or is_vip or closing_chat:
+                wants_bank = False
+                ask_buy_confirm = False
+            else:
+                wants_bank = ai_result.get("send_bank", False)
+                ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
 
-            wants_bank = ai_result.get("send_bank", False)
-            ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
             wants_samples = ai_result.get("send_samples", False)
             wants_proofs = ai_result.get("send_proofs", False)
             wants_vip_link = ai_result.get("send_vip_link", False)
+
+            delay_sec = min(3.2, max(1.5, len(reply_text) * 0.04))
+            await asyncio.sleep(delay_sec)
 
             await bot.send_message(user_id, reply_text, parse_mode="md")
             await append_chat_history(user_id, "model", reply_text)
@@ -1898,13 +1941,13 @@ async def process_merged_ai_messages(user_id: int):
             low_reply = reply_text.lower()
             actions_taken = []
 
-            # Mark awaiting_buy_confirm=True if AI just asked "dan payment eka karanawada?"
-            if ask_buy_confirm or ("payment" in low_reply and "?" in low_reply):
-                await users_col.update_one(
-                    {"_id": user_id},
-                    {"$set": {"awaiting_buy_confirm": True}},
-                    upsert=True
-                )
+            if not (link_already_sent or is_vip or closing_chat):
+                if ask_buy_confirm or ("payment" in low_reply and "?" in low_reply):
+                    await users_col.update_one(
+                        {"_id": user_id},
+                        {"$set": {"awaiting_buy_confirm": True}},
+                        upsert=True
+                    )
 
             # 1. Samples Auto-Send (once per 15 minutes)
             ai_promised_samples = (
@@ -1944,14 +1987,16 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("✅ Proofs")
 
-            # 3. Strict Bank Details Gate: Send ONLY when Auto-Send is ON AND user confirmed/requested bank details
-            if auto_send_on and (wants_bank or is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy)):
+            # 3. Strict Bank Details Gate: Send ONLY when Auto-Send is ON, link NOT already sent, and user confirmed/requested bank details
+            if auto_send_on and not link_already_sent and not is_vip and (
+                wants_bank or is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
+            ):
                 sent_now = await send_bank_details_to_user(user_id)
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
             # 4. Re-send existing unused VIP link or block if already VIP
-            if auto_send_on and wants_vip_link:
+            if auto_send_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
                 if await is_user_currently_vip(user_id):
                     await bot.send_message(user_id, ALREADY_VIP_REPLY, parse_mode="md")
                     actions_taken.append("👑 Already VIP Info")
@@ -1960,7 +2005,6 @@ async def process_merged_ai_messages(user_id: int):
                     if status == "reused":
                         actions_taken.append("🔁 Re-sent VIP Link")
 
-            # Design 3: Clean Tree-Line Admin Log (No Italics)
             if actions_taken:
                 actions_str = ", ".join(actions_taken)
                 log_text = (
@@ -2009,7 +2053,6 @@ async def private_message_router(event):
         if event.text and event.text.startswith("/"):
             return
 
-        # 1. Handle active Control Panel input modes
         if admin_input_mode and not event.is_reply:
             mode = admin_input_mode
 
@@ -2073,7 +2116,6 @@ async def private_message_router(event):
                 )
                 return
 
-        # 2. Normal Livegram Admin Reply
         if event.is_reply:
             replied = await event.get_reply_message()
             if replied:
@@ -2104,7 +2146,6 @@ async def private_message_router(event):
                                 parse_mode="md"
                             )
                             await append_chat_history(target_uid, "model", event.text)
-                        # Pause AI for 15 minutes when Admin manually replies
                         await users_col.update_one(
                             {"_id": target_uid},
                             {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
@@ -2145,7 +2186,6 @@ async def private_message_router(event):
 
     is_slip_file = bool(awaiting_slip and (event.photo or is_pdf))
 
-    # Forward message to Admin (Livegram style)
     fwd_admin_id = None
     try:
         fwd_msg = await bot.forward_messages(ADMIN_ID, event.message)
@@ -2180,16 +2220,13 @@ async def private_message_router(event):
             "created_at": datetime.now(timezone.utc)
         })
 
-    # Always store user text in chat history so AI remembers context even across AI OFF -> ON transitions
     if event.text:
         await append_chat_history(user_id, "user", event.text)
 
-    # 1. Slip detection (ONLY for users who requested/received Bank Details)
     if is_slip_file:
         await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event)
         return
 
-    # 2. Check if AI Auto-Reply is active & Admin hasn't replied within last 15 minutes
     now = datetime.now(timezone.utc)
     default_state = is_sl_night_window()
     ai_on = await get_setting("ai_enabled", default_state)
@@ -2211,7 +2248,6 @@ async def private_message_router(event):
             ai_msg_tasks[user_id] = asyncio.create_task(process_merged_ai_messages(user_id))
         return
 
-    # 3. Fallback 12-hour standard auto-reply (when AI is OFF or media-only message)
     last_reply = user_doc.get("last_auto_reply")
     if last_reply and last_reply.tzinfo is None:
         last_reply = last_reply.replace(tzinfo=timezone.utc)
