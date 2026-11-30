@@ -472,7 +472,7 @@ async def send_samples_to_user(user_id: int) -> bool:
     return False
 
 
-# ---------------- FREE GEMINI AI ENGINE ----------------
+# ---------------- FREE GEMINI AI ENGINE (WITH MODEL FALLBACK) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
     Calls Google Gemini Free API and returns:
@@ -488,27 +488,21 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
 
     system_prompt = (
-        "You are a friendly, natural Sri Lankan Telegram VIP channel support assistant chatting directly like the admin.\n"
+        "You are a friendly Sri Lankan Telegram VIP channel support assistant chatting directly like the admin.\n"
         "STRICT RULES:\n"
-        "1. Reply VERY SHORT (maximum 1 to 2 short sentences). NEVER write long paragraphs or unnecessary explanations.\n"
+        "1. Reply VERY SHORT (maximum 1 to 2 short sentences). NEVER write long paragraphs.\n"
         "2. Match the user's language naturally (Sinhala, Singlish like 'ow bro', 'rs 500yi', or English).\n"
-        "3. Use ONLY the VIP Details and Channel Rules provided below. Never invent fake prices, bank details, or promises.\n"
-        "4. NEVER write any bank account numbers in your reply.\n"
-        "5. If the user asks what is inside VIP, asks for samples, previews, or screenshots ('mnwd tiyenne', 'sample ss dnna', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
-        "6. If Auto-Send is ON and user confirms they want to buy and pay NOW (e.g., 'ow', 'yes', 'dan dannam', 'gannawa', 'bank details ewanna'), set send_bank=true and reply briefly that bank details are being sent.\n"
-        "7. If user says they will pay later ('passe dannam', 'heta dannam'), set send_bank=false and reply politely.\n"
-        "8. If user asks an unrelated personal question you cannot answer, say 'Admin ikmaninma reply karawi bro'.\n\n"
+        "3. Use ONLY the VIP Details and Channel Rules below. NEVER write bank account numbers in text.\n"
+        "4. If user asks what is inside VIP or asks for samples/screenshots ('mnwd tiyenne', 'sample ss dnna', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
+        "5. ONLY when auto_send_enabled=True AND awaiting_buy_confirm=True AND user confirms they will pay NOW (e.g., 'ow', 'ow krnw', 'yes', 'dan dannam', 'karanawa'), set send_bank=true and reply briefly that bank details are sent.\n"
+        "6. If user is just chatting ('hi'), asking questions, or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"CHANNEL RULES:\n{ai_rules}\n\n"
-        f"CURRENT STATE: auto_send_enabled={auto_send_on}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}\n\n"
-        "Respond ONLY with valid JSON in this exact format:\n"
-        '{"reply": "your short reply here", "send_bank": false, "send_samples": false}'
+        f"STATE: auto_send_enabled={auto_send_on}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}\n\n"
+        'Respond ONLY with JSON: {"reply": "short text", "send_bank": false, "send_samples": false}'
     )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    )
+    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
     payload = {
         "systemInstruction": {
             "parts": [{"text": system_prompt}]
@@ -526,34 +520,40 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         }
     }
 
-    try:
-        async with ClientSession() as session:
-            async with session.post(url, json=payload, timeout=12) as resp:
-                if resp.status != 200:
-                    err_txt = await resp.text()
-                    logger.warning(f"Gemini API HTTP {resp.status}: {err_txt[:200]}")
-                    return None
-                data = await resp.json()
+    async with ClientSession() as session:
+        for model_name in models:
+            url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{model_name}:generateContent?key={GEMINI_API_KEY}"
+            )
+            try:
+                async with session.post(url, json=payload, timeout=12) as resp:
+                    if resp.status != 200:
+                        err_txt = await resp.text()
+                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:200]}")
+                        continue
+                    data = await resp.json()
 
-        raw_text = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
-        )
-        if not raw_text:
-            return None
+                raw_text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if not raw_text:
+                    continue
 
-        parsed = json.loads(raw_text)
-        return {
-            "reply": str(parsed.get("reply", "")).strip(),
-            "send_bank": bool(parsed.get("send_bank", False)),
-            "send_samples": bool(parsed.get("send_samples", False))
-        }
-    except Exception as e:
-        logger.warning(f"Gemini reply error: {e}")
-        return None
+                parsed = json.loads(raw_text)
+                return {
+                    "reply": str(parsed.get("reply", "")).strip(),
+                    "send_bank": bool(parsed.get("send_bank", False)),
+                    "send_samples": bool(parsed.get("send_samples", False))
+                }
+            except Exception as e:
+                logger.warning(f"Gemini ({model_name}) error: {e}")
+
+    return None
 
 
 # ---------------- 1. DB -> VIP AUTO-FORWARDER (NO FORWARD TAG) ----------------
@@ -1611,9 +1611,14 @@ async def private_message_router(event):
                         )
                         log_notes.append(f"🖼 **Auto-sent Samples to {user_link}**")
 
-            # Auto-send Bank Details if Auto-Send is ON and user confirmed buying now
+            # STRICT FILTER: Auto-send Bank Details ONLY when Auto-Send is ON, user pressed request button, and confirmed buying now
             auto_send_on = await get_setting("auto_send_enabled", False)
-            if auto_send_on and wants_bank and not user_doc.get("awaiting_slip", False):
+            if (
+                auto_send_on
+                and wants_bank
+                and user_doc.get("awaiting_buy_confirm", False)
+                and not user_doc.get("awaiting_slip", False)
+            ):
                 await send_bank_details_to_user(user_id)
                 log_notes.append(f"{ADMIN_AUTO_BANK_TEXT} {user_link}")
 
