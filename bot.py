@@ -685,11 +685,10 @@ async def verify_payment_slip_image(msg) -> bool:
     return True
 
 
-# ---------------- FREE GEMINI AI ENGINE (WITH CHAT MEMORY & 2026 MODELS) ----------------
+# ---------------- FREE GEMINI AI ENGINE (FIXED MULTI-TURN MERGE + 429 RETRY) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
-    Calls Google Gemini Free API with conversation history and returns:
-    {"reply": str, "send_bank": bool, "send_samples": bool, "send_proofs": bool, "send_vip_link": bool}
+    Calls Google Gemini Free API with sanitized alternating conversation history.
     """
     if not GEMINI_API_KEY or not user_message:
         return None
@@ -711,7 +710,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "4. If user asks what is inside VIP or asks for samples/previews ('mnwd tiyenne', 'sample', 'ko sample', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
         "5. If user asks for payment proofs ('proof', 'proof balanna', 'proofs nadda'), set send_proofs=true and reply briefly.\n"
         "6. If user asks for bank details/account number ('acc no', 'bank details', 'koo bank detail') OR confirms they want to join/pay NOW ('ow', 'ow krnw', 'yes', 'dan dannam', 'join wenna one'), set send_bank=true and reply briefly that bank details are sent.\n"
-        "7. If user already paid and asks for the VIP link again ('link eka ewanna', 'ko link'), set send_vip_link=true.\n"
+        "7. If user asks for the VIP link again or says link isn't working ('link eka ewanna', 'ko link', 'join wenna bane'), set send_vip_link=true.\n"
         "8. If user is just saying 'hi' or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"CHANNEL RULES:\n{ai_rules}\n\n"
@@ -719,16 +718,23 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         'Respond ONLY with valid JSON: {"reply": "short text", "send_bank": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
     )
 
+    # Merge consecutive same-role turns so Gemini API NEVER throws 400 Bad Request
+    raw_history = list(user_doc.get("chat_history", [])[-6:])
+    raw_history.append({"role": "user", "text": user_message})
+
     contents = []
-    history = user_doc.get("chat_history", [])[-6:]
-    for turn in history:
+    for turn in raw_history:
         role = "model" if turn.get("role") == "model" else "user"
         txt = turn.get("text", "").strip()
-        if txt:
+        if not txt:
+            continue
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"][0]["text"] += f"\n{txt}"
+        else:
             contents.append({"role": role, "parts": [{"text": txt}]})
 
-    if not contents or contents[-1]["role"] != "user" or contents[-1]["parts"][0]["text"] != user_message:
-        contents.append({"role": "user", "parts": [{"text": user_message}]})
+    if contents and contents[0]["role"] == "model":
+        contents.pop(0)
 
     models = [
         "gemini-3.5-flash-lite",
@@ -750,50 +756,46 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     async with ClientSession() as session:
         for model_name in models:
             url = (
-                f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{model_name}:generateContent?key={GEMINI_API_KEY}"
             )
-            try:
-                async with session.post(url, json=payload, timeout=12) as resp:
-                    if resp.status != 200:
-                        err_txt = await resp.text()
-                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
-                        continue
-                    data = await resp.json()
+            for attempt in range(2):
+                try:
+                    async with session.post(url, json=payload, timeout=12) as resp:
+                        if resp.status == 429 and attempt == 0:
+                            logger.warning(f"Gemini ({model_name}) 429 Rate Limit - retrying in 2s...")
+                            await asyncio.sleep(2.0)
+                            continue
+                        if resp.status != 200:
+                            err_txt = await resp.text()
+                            logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
+                            break
+                        data = await resp.json()
 
-                raw_text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                if not raw_text:
-                    continue
+                    raw_text = (
+                        data.get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [{}])[0]
+                        .get("text", "")
+                        .strip()
+                    )
+                    if not raw_text:
+                        break
 
-                if raw_text.startswith("```"):
-                    raw_text = raw_text.strip("`").replace("json", "", 1).strip()
+                    if raw_text.startswith("```"):
+                        raw_text = raw_text.strip("`").replace("json", "", 1).strip()
 
-                parsed = json.loads(raw_text)
-                return {
-                    "reply": str(parsed.get("reply", "")).strip(),
-                    "send_bank": bool(parsed.get("send_bank", False)),
-                    "send_samples": bool(parsed.get("send_samples", False)),
-                    "send_proofs": bool(parsed.get("send_proofs", False)),
-                    "send_vip_link": bool(parsed.get("send_vip_link", False))
-                }
-            except Exception as e:
-                logger.warning(f"Gemini ({model_name}) error: {e}")
-
-    low_msg = user_message.lower().strip()
-    if auto_send_on and awaiting_buy and low_msg in ("ow", "yes", "ow krnw", "ow karanawa", "dan dannam", "gannawa", "buy"):
-        return {
-            "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
-            "send_bank": True,
-            "send_samples": False,
-            "send_proofs": False,
-            "send_vip_link": False
-        }
+                    parsed = json.loads(raw_text)
+                    return {
+                        "reply": str(parsed.get("reply", "")).strip(),
+                        "send_bank": bool(parsed.get("send_bank", False)),
+                        "send_samples": bool(parsed.get("send_samples", False)),
+                        "send_proofs": bool(parsed.get("send_proofs", False)),
+                        "send_vip_link": bool(parsed.get("send_vip_link", False))
+                    }
+                except Exception as e:
+                    logger.warning(f"Gemini ({model_name}) error: {e}")
+                    break
 
     return None
 
