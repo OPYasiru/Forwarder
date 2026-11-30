@@ -472,7 +472,7 @@ async def send_samples_to_user(user_id: int) -> bool:
     return False
 
 
-# ---------------- FREE GEMINI AI ENGINE (WITH MODEL FALLBACK) ----------------
+# ---------------- FREE GEMINI AI ENGINE (WITH 2026 MODEL FALLBACK) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
     Calls Google Gemini Free API and returns:
@@ -493,16 +493,21 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "1. Reply VERY SHORT (maximum 1 to 2 short sentences). NEVER write long paragraphs.\n"
         "2. Match the user's language naturally (Sinhala, Singlish like 'ow bro', 'rs 500yi', or English).\n"
         "3. Use ONLY the VIP Details and Channel Rules below. NEVER write bank account numbers in text.\n"
-        "4. If user asks what is inside VIP or asks for samples/screenshots ('mnwd tiyenne', 'sample ss dnna', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
+        "4. If user asks what is inside VIP or asks for samples/screenshots ('mnwd tiyenne', 'sample ss dnna'), set send_samples=true and reply briefly.\n"
         "5. ONLY when auto_send_enabled=True AND awaiting_buy_confirm=True AND user confirms they will pay NOW (e.g., 'ow', 'ow krnw', 'yes', 'dan dannam', 'karanawa'), set send_bank=true and reply briefly that bank details are sent.\n"
         "6. If user is just chatting ('hi'), asking questions, or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"CHANNEL RULES:\n{ai_rules}\n\n"
         f"STATE: auto_send_enabled={auto_send_on}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}\n\n"
-        'Respond ONLY with JSON: {"reply": "short text", "send_bank": false, "send_samples": false}'
+        'Respond ONLY with valid JSON: {"reply": "short text", "send_bank": false, "send_samples": false}'
     )
 
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    models = [
+        "gemini-2.5-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite",
+        "gemma-3-27b-it"
+    ]
     payload = {
         "systemInstruction": {
             "parts": [{"text": system_prompt}]
@@ -530,7 +535,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                 async with session.post(url, json=payload, timeout=12) as resp:
                     if resp.status != 200:
                         err_txt = await resp.text()
-                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:200]}")
+                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
                         continue
                     data = await resp.json()
 
@@ -544,6 +549,9 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                 if not raw_text:
                     continue
 
+                if raw_text.startswith("```"):
+                    raw_text = raw_text.strip("`").replace("json", "", 1).strip()
+
                 parsed = json.loads(raw_text)
                 return {
                     "reply": str(parsed.get("reply", "")).strip(),
@@ -552,6 +560,15 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                 }
             except Exception as e:
                 logger.warning(f"Gemini ({model_name}) error: {e}")
+
+    # Emergency Fallback if all API calls fail during buy confirmation
+    low_msg = user_message.lower().strip()
+    if auto_send_on and awaiting_buy and low_msg in ("ow", "yes", "ow krnw", "ow karanawa", "dan dannam", "gannawa", "buy"):
+        return {
+            "reply": "හරි bro, payment details එව්වා 👇",
+            "send_bank": True,
+            "send_samples": False
+        }
 
     return None
 
