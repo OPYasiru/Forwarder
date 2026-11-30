@@ -91,6 +91,7 @@ DEFAULT_AI_RULES = (
     "- Reply short (1-2 lines), natural, and match the user's language (Sinhala, Singlish, or English).\n"
     "- Never put bank account numbers or VIP links in your reply text.\n"
     "- Only send bank details if the user asks for bank/account details OR says yes after being asked if they are paying now.\n"
+    "- Check recent chat history before sending bank details: if bank details were just sent and the user is asking for account number or bank details again, set send_bank=true so they get the bank details message cleanly.\n"
     "- If a VIP link was already sent, never ask for payment or a slip again; tell them to join using the link sent.\n"
     "- For unexpected/random questions, reply naturally without making up fake info. If the user says ok/bye/thanks to end the chat, close politely without pushing payment questions."
 )
@@ -265,7 +266,7 @@ async def set_setting(key, value):
 
 
 async def append_chat_history(user_id: int, role: str, text: str):
-    """Keeps the last 8 conversation turns in MongoDB so AI remembers context across day/night."""
+    """Keeps the last 10 conversation turns in MongoDB so AI remembers context across day/night."""
     if not text:
         return
     clean_txt = text.strip()[:400]
@@ -275,7 +276,7 @@ async def append_chat_history(user_id: int, role: str, text: str):
             "$push": {
                 "chat_history": {
                     "$each": [{"role": role, "text": clean_txt}],
-                    "$slice": -8
+                    "$slice": -10
                 }
             }
         },
@@ -442,6 +443,30 @@ def extract_json_object(raw_text: str):
     return None
 
 
+def format_history_summary(user_doc: dict) -> str:
+    """Formats recent conversation turns into a clear summary for context & duplicate checks."""
+    hist = user_doc.get("chat_history", []) or []
+    if not hist:
+        return "No prior conversation history."
+    lines = []
+    for turn in hist[-10:]:
+        who = "Bot/Admin" if turn.get("role") == "model" else "User"
+        txt = (turn.get("text") or "").strip().replace("\n", " ")
+        if txt:
+            lines.append(f"- {who}: {txt[:220]}")
+    return "\n".join(lines) if lines else "No prior conversation history."
+
+
+def bank_already_sent_recently(user_doc: dict, minutes: int = 5) -> bool:
+    """Checks whether bank details were already sent within the given recent window."""
+    last_bank = user_doc.get("last_bank_sent")
+    if not last_bank:
+        return False
+    if last_bank.tzinfo is None:
+        last_bank = last_bank.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last_bank) < timedelta(minutes=minutes)
+
+
 def is_closing_message(text: str) -> bool:
     """Detects when a user is politely wrapping up or closing the conversation."""
     if not text:
@@ -461,17 +486,19 @@ def is_closing_message(text: str) -> bool:
 def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool, link_already_sent: bool) -> bool:
     """
     Returns True ONLY when the user has NOT already been given a VIP invite link,
-    and either explicitly asks for bank/account details OR says YES to a buy confirmation prompt.
+    and either explicitly asks for bank/account details (including common typos/variants)
+    OR says YES to a buy confirmation prompt.
     """
     if not text or link_already_sent:
         return False
     low = text.lower().strip()
 
     bank_phrases = (
-        "acc no", "account no", "account number", "account details",
+        "acc no", "account no", "account number", "account details", "account detail",
         "bank detail", "bank details", "payment detail", "payment details",
         "acc eka", "account eka", "bank eka", "slip eka danna acc", "details danna",
-        "details ewanna", "details denna"
+        "details ewanna", "details denna", "deteiis", "detalis", "koo details",
+        "koo acc", "bank acc", "acc number"
     )
     if any(p in low for p in bank_phrases):
         return True
@@ -513,16 +540,19 @@ async def is_user_currently_vip(user_id: int) -> bool:
     return False
 
 
-async def send_bank_details_to_user(target_id: int) -> bool:
-    """Sends bank details safely with anti-duplicate cooldown (20 seconds)."""
+async def send_bank_details_to_user(target_id: int, force_resend: bool = False) -> bool:
+    """
+    Sends bank details safely. Uses a short 5-second burst guard unless force_resend=True,
+    so re-requests after earlier messages are never silently dropped.
+    """
     now = datetime.now(timezone.utc)
-    user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1}) or {}
-    last_bank = user_doc.get("last_bank_sent")
-    if last_bank and last_bank.tzinfo is None:
-        last_bank = last_bank.replace(tzinfo=timezone.utc)
-
-    if last_bank and (now - last_bank) < timedelta(seconds=20):
-        return False
+    if not force_resend:
+        user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1}) or {}
+        last_bank = user_doc.get("last_bank_sent")
+        if last_bank and last_bank.tzinfo is None:
+            last_bank = last_bank.replace(tzinfo=timezone.utc)
+        if last_bank and (now - last_bank) < timedelta(seconds=5):
+            return False
 
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
     full_bank_msg = f"{bank_text}\n\n{BANK_SLIP_INSTRUCTION}"
@@ -595,7 +625,6 @@ async def send_vip_invite_to_user(target_id: int):
         link_preview=False
     )
     await cancel_payment_reminder(target_id)
-    # Clear awaiting_slip and mark vip_link_sent=True so bot never asks for a slip or payment again
     await users_col.update_one(
         {"_id": target_id},
         {"$set": {
@@ -786,12 +815,11 @@ async def verify_payment_slip_image(msg) -> bool:
     return True
 
 
-# ---------------- FREE GEMINI AI ENGINE (HUMAN-LIKE CONTEXT + STRICT BANK GATE) ----------------
+# ---------------- FREE GEMINI AI ENGINE (HISTORY-AWARE + STRICT BANK GATE) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
-    Calls Google Gemini Free API with sanitized alternating conversation history,
-    full user state awareness (slip already paid, link already sent, VIP status),
-    and instant failover across 2026 models.
+    Calls Google Gemini Free API with full recent chat history inspection,
+    user state awareness, and instant failover across 2026 models.
     """
     if not GEMINI_API_KEY or not user_message:
         return None
@@ -803,15 +831,19 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
     link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
     is_vip = bool(user_doc.get("is_vip", False))
+    recent_bank_sent = bank_already_sent_recently(user_doc, minutes=5)
+    history_summary = format_history_summary(user_doc)
 
     system_prompt = (
         "You are a friendly, natural Sri Lankan 18+ private VIP channel admin chatting directly with a customer.\n"
         "PERSONALITY & STYLE:\n"
         "- Act like a real human admin: smart, adaptive, casual, warm, concise (1 to 2 short sentences max).\n"
         "- Match the user's exact language/script (Sinhala Unicode, Singlish, or English).\n"
-        "- Read the conversation history and CURRENT STATE carefully before replying. Never repeat yourself or ask unrelated questions.\n"
+        "- Check CONVERSATION SUMMARY and CURRENT STATE before deciding actions and writing your reply.\n"
         "- NEVER write bank account numbers or VIP invite links inside your reply text.\n\n"
-        "CRITICAL STATE & ACTION RULES:\n"
+        "HISTORY & BANK DETAILS RULES:\n"
+        "- Before sending bank details, inspect CONVERSATION SUMMARY and recent_bank_sent.\n"
+        "- If bank details were ALREADY sent earlier in this chat AND the user is asking for the account number / bank details AGAIN (e.g., 'koo acc no', 'acc no eka danna', 'details danna'), set send_bank=true so the account details message is sent again clearly, while acknowledging in your reply that you already sent it above.\n"
         "- If link_already_sent=true or is_vip=true: The user ALREADY submitted their slip and received their VIP invite link! NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to open the VIP invite link already sent above and join.\n"
         "- If user says bye/ok/thanks/closing words ('hri mchn ehenm than hode bn', 'ok bro', 'passe balamu'): Close politely in 1 short line and do NOT ask payment or buy questions.\n"
         "- send_bank=true ONLY IF link_already_sent=false AND is_vip=false AND ((a) user explicitly asks for bank/account details, OR (b) awaiting_buy_confirm=true AND user clearly says YES).\n"
@@ -821,11 +853,12 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "- send_vip_link=true IF user already paid / has an active link and asks for the VIP link again or says link isn't working.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
-        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n\n"
+        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}, recent_bank_sent={recent_bank_sent}\n"
+        f"CONVERSATION SUMMARY:\n{history_summary}\n\n"
         'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
     )
 
-    raw_history = list(user_doc.get("chat_history", [])[-8:])
+    raw_history = list(user_doc.get("chat_history", [])[-10:])
     if not raw_history or raw_history[-1].get("role") != "user" or raw_history[-1].get("text") != user_message:
         raw_history.append({"role": "user", "text": user_message})
 
@@ -1123,8 +1156,7 @@ async def cmd_sendbank(event):
 
     target_id = mapping["user_id"]
     try:
-        await users_col.update_one({"_id": target_id}, {"$unset": {"last_bank_sent": ""}})
-        await send_bank_details_to_user(target_id)
+        await send_bank_details_to_user(target_id, force_resend=True)
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
         await event.reply(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
@@ -1570,8 +1602,7 @@ async def callback_handler(event):
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
-            await users_col.update_one({"_id": target_id}, {"$unset": {"last_bank_sent": ""}})
-            await send_bank_details_to_user(target_id)
+            await send_bank_details_to_user(target_id, force_resend=True)
             target_entity = await bot.get_entity(target_id)
             target_link = format_user_link(target_entity)
             await event.edit(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
@@ -1810,8 +1841,8 @@ async def process_user_album(key):
 async def process_merged_ai_messages(user_id: int):
     """
     Waits 3 seconds to merge rapid messages, locks during generation so new messages
-    never cancel an in-flight reply, respects post-link/VIP state, handles closing chats,
-    and sends Bank Details ONLY upon explicit confirmation/request.
+    never cancel an in-flight reply, inspects chat history before sending bank details,
+    and sends Bank Details cleanly whenever requested or confirmed.
     """
     try:
         await asyncio.sleep(3.0)
@@ -1918,7 +1949,6 @@ async def process_merged_ai_messages(user_id: int):
                     }
 
             reply_text = ai_result["reply"]
-            # Hard state guard: never send bank details or ask payment after VIP link was already sent
             if link_already_sent or is_vip or closing_chat:
                 wants_bank = False
                 ask_buy_confirm = False
@@ -1987,11 +2017,10 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("✅ Proofs")
 
-            # 3. Strict Bank Details Gate: Send ONLY when Auto-Send is ON, link NOT already sent, and user confirmed/requested bank details
-            if auto_send_on and not link_already_sent and not is_vip and (
-                wants_bank or is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
-            ):
-                sent_now = await send_bank_details_to_user(user_id)
+            # 3. History-Aware Bank Details Send: sends account details cleanly whenever requested/confirmed
+            explicit_bank_trigger = is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
+            if auto_send_on and not link_already_sent and not is_vip and (wants_bank or explicit_bank_trigger):
+                sent_now = await send_bank_details_to_user(user_id, force_resend=explicit_bank_trigger)
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
