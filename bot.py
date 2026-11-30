@@ -278,7 +278,7 @@ async def build_control_panel():
 
     text = (
         f"⚙️ **Bot Control Panel**\n"
-        f"🕒 **SL Time:** {sl_time_str} __(Auto: 8 PM – 6 AM)__\n\n"
+        f"🕒 **SL Time:** {sl_time_str} (Auto: 8 PM – 6 AM)\n\n"
         f"🤖 **Active Users:** {active_users_count}\n"
         f"👑 **VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}\n"
@@ -348,8 +348,8 @@ def format_user_link(user):
     return f"[{safe_name}](tg://user?id={user.id})"
 
 
-def clean_md_text(text: str) -> str:
-    """Sanitizes dynamic AI text so Telethon Markdown never breaks or shows raw underscores/asterisks."""
+def clean_plain_text(text: str) -> str:
+    """Strips markdown symbols so plain text renders cleanly without broken formatting."""
     if not text:
         return ""
     return text.replace("__", "").replace("**", "").replace("`", "'").strip()
@@ -1186,12 +1186,9 @@ async def callback_handler(event):
             )
 
             admin_notif = (
-                f"> 🔔 **New Payment Request** __(Auto-Mode)__\n"
-                f"> ─────────────────────\n"
-                f"> 👤 **User:** {user_link}\n"
-                f"> 🤖 **Auto-Questions Sent:**\n"
-                f"> 1️⃣ __{BUY_Q1_TEXT}__\n"
-                f"> 2️⃣ __{BUY_Q2_TEXT}__"
+                f"🔔 **New Payment Request** • {user_link}\n"
+                f"├ 🤖 Q1: {BUY_Q1_TEXT}\n"
+                f"└ 🤖 Q2: {BUY_Q2_TEXT}"
             )
             admin_msg = await bot.send_message(ADMIN_ID, admin_notif, parse_mode="md")
             await msg_map_col.insert_one({
@@ -1202,9 +1199,8 @@ async def callback_handler(event):
         else:
             await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
             admin_notif = (
-                f"> 🔔 **New Payment Request**\n"
-                f"> ─────────────────────\n"
-                f"> 👤 **User:** {user_link}"
+                f"🔔 **New Payment Request** • {user_link}\n"
+                f"└ ⏳ Waiting for Bank Details"
             )
             admin_btns = [
                 [
@@ -1299,7 +1295,7 @@ async def callback_handler(event):
             await send_bank_details_to_user(target_id)
             target_entity = await bot.get_entity(target_id)
             target_link = format_user_link(target_entity)
-            await event.edit(f"> {ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
+            await event.edit(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
             await event.answer(f"Failed: {e}", alert=True)
 
@@ -1310,13 +1306,13 @@ async def callback_handler(event):
             target_link = format_user_link(target_entity)
         except Exception:
             target_link = "User"
-        await event.edit(f"> {ADMIN_IGNORED_TEXT} {target_link}", parse_mode="md")
+        await event.edit(f"{ADMIN_IGNORED_TEXT} {target_link}", parse_mode="md")
 
     elif data.startswith("send_vip_") and user_id == ADMIN_ID:
         target_id = int(data.split("_")[-1])
         try:
             target_link = await send_vip_invite_to_user(target_id)
-            await event.edit(f"> {ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
+            await event.edit(f"{ADMIN_VIP_SENT_TEXT} {target_link}", parse_mode="md")
         except Exception as e:
             logger.error(f"Error creating/sending VIP link: {e}")
             await event.answer(f"{ADMIN_LINK_ERROR} {e}", alert=True)
@@ -1362,10 +1358,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, reply_event
         try:
             await send_vip_invite_to_user(user_id)
             vip_card = (
-                f"> 💎 **VIP Access Granted** __(Auto-Mode)__\n"
-                f"> ─────────────────────\n"
-                f"> 👤 **User:** {user_link}\n"
-                f"> ✅ 1-Time VIP Invite Link Sent"
+                f"💎 **VIP Access Granted** • {user_link}\n"
+                f"└ ✅ 1-Time VIP Invite Link Sent"
             )
             auto_notif = await bot.send_message(
                 ADMIN_ID,
@@ -1380,9 +1374,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, reply_event
         except Exception as e:
             logger.error(f"Auto VIP link error: {e}")
             slip_card = (
-                f"> 🧾 **Payment Slip Received**\n"
-                f"> ─────────────────────\n"
-                f"> 👤 **User:** {user_link}"
+                f"🧾 **Payment Slip Received** • {user_link}\n"
+                f"└ ⏳ Waiting for VIP Invite Link"
             )
             slip_action = await bot.send_message(
                 ADMIN_ID,
@@ -1397,9 +1390,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, reply_event
             })
     else:
         slip_card = (
-            f"> 🧾 **Payment Slip Received**\n"
-            f"> ─────────────────────\n"
-            f"> 👤 **User:** {user_link}"
+            f"🧾 **Payment Slip Received** • {user_link}\n"
+            f"└ ⏳ Waiting for VIP Invite Link"
         )
         slip_action = await bot.send_message(
             ADMIN_ID,
@@ -1699,7 +1691,7 @@ async def private_message_router(event):
 
             await event.respond(reply_text, parse_mode="md")
             user_link = format_user_link(sender)
-            safe_reply = clean_md_text(reply_text)
+            safe_reply = clean_plain_text(reply_text)
             actions_taken = []
 
             # Send protected samples once per 24h if user asked what is inside
@@ -1715,7 +1707,7 @@ async def private_message_router(event):
                             {"$set": {"last_samples_sent": now}},
                             upsert=True
                         )
-                        actions_taken.append("🖼 Sent Sample Media")
+                        actions_taken.append("🖼 Samples")
 
             # Dual-Check: Send Bank Details if Auto-Send is ON and AI flagged send_bank OR mentioned bank/payment details in reply
             auto_send_on = await get_setting("auto_send_enabled", default_state)
@@ -1729,23 +1721,25 @@ async def private_message_router(event):
             if auto_send_on and (wants_bank or ai_promised_bank):
                 sent_now = await send_bank_details_to_user(user_id)
                 if sent_now:
-                    actions_taken.append("🏦 Sent Bank Details")
+                    actions_taken.append("🏦 Bank Details")
 
-            # Clean Blockquote Card for Admin Chat
-            card_lines = [
-                f"> 🤖 **AI Auto-Reply** • {user_link}",
-                f"> ─────────────────────",
-                f"> 💬 __{safe_reply}__"
-            ]
+            # Design 3: Clean Tree-Line Admin Log (No Italics)
             if actions_taken:
-                card_lines.append("> ")
-                card_lines.append("> ⚡ **Actions Taken:**")
-                for act in actions_taken:
-                    card_lines.append(f"> • {act}")
+                actions_str = ", ".join(actions_taken)
+                log_text = (
+                    f"🤖 **AI Auto-Reply** • {user_link}\n"
+                    f"├ 💬 {safe_reply}\n"
+                    f"└ ⚡ **Actions:** {actions_str}"
+                )
+            else:
+                log_text = (
+                    f"🤖 **AI Auto-Reply** • {user_link}\n"
+                    f"└ 💬 {safe_reply}"
+                )
 
             log_msg = await bot.send_message(
                 ADMIN_ID,
-                "\n".join(card_lines),
+                log_text,
                 reply_to=fwd_admin_id,
                 parse_mode="md"
             )
@@ -1789,9 +1783,8 @@ async def sl_schedule_worker():
                 try:
                     await bot.send_message(
                         ADMIN_ID,
-                        f"> 🕒 **Schedule Update ({sl_now.strftime('%I:%M %p')} SL)**\n"
-                        f"> ─────────────────────\n"
-                        f"> 🤖 AI Reply & ⚡ Auto Send: {status_txt}",
+                        f"🕒 **Schedule Update** • {sl_now.strftime('%I:%M %p')} SL\n"
+                        f"└ 🤖 AI Reply & ⚡ Auto Send: {status_txt}",
                         parse_mode="md"
                     )
                 except Exception:
