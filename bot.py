@@ -685,10 +685,11 @@ async def verify_payment_slip_image(msg) -> bool:
     return True
 
 
-# ---------------- FREE GEMINI AI ENGINE (FIXED MULTI-TURN MERGE + 429 RETRY) ----------------
+# ---------------- FREE GEMINI AI ENGINE (MULTI-TURN MERGE + INSTANT 429 FAILOVER) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
-    Calls Google Gemini Free API with sanitized alternating conversation history.
+    Calls Google Gemini Free API with sanitized alternating conversation history
+    and instant failover across 2026 models on 429/errors.
     """
     if not GEMINI_API_KEY or not user_message:
         return None
@@ -756,46 +757,53 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     async with ClientSession() as session:
         for model_name in models:
             url = (
-                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
                 f"{model_name}:generateContent?key={GEMINI_API_KEY}"
             )
-            for attempt in range(2):
-                try:
-                    async with session.post(url, json=payload, timeout=12) as resp:
-                        if resp.status == 429 and attempt == 0:
-                            logger.warning(f"Gemini ({model_name}) 429 Rate Limit - retrying in 2s...")
-                            await asyncio.sleep(2.0)
-                            continue
-                        if resp.status != 200:
-                            err_txt = await resp.text()
-                            logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
-                            break
-                        data = await resp.json()
+            try:
+                async with session.post(url, json=payload, timeout=12) as resp:
+                    if resp.status == 429:
+                        logger.warning(f"Gemini ({model_name}) 429 Rate Limit - switching to next model immediately...")
+                        continue
+                    if resp.status != 200:
+                        err_txt = await resp.text()
+                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
+                        continue
+                    data = await resp.json()
 
-                    raw_text = (
-                        data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
-                        .strip()
-                    )
-                    if not raw_text:
-                        break
+                raw_text = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if not raw_text:
+                    continue
 
-                    if raw_text.startswith("```"):
-                        raw_text = raw_text.strip("`").replace("json", "", 1).strip()
+                if raw_text.startswith("```"):
+                    raw_text = raw_text.strip("`").replace("json", "", 1).strip()
 
-                    parsed = json.loads(raw_text)
-                    return {
-                        "reply": str(parsed.get("reply", "")).strip(),
-                        "send_bank": bool(parsed.get("send_bank", False)),
-                        "send_samples": bool(parsed.get("send_samples", False)),
-                        "send_proofs": bool(parsed.get("send_proofs", False)),
-                        "send_vip_link": bool(parsed.get("send_vip_link", False))
-                    }
-                except Exception as e:
-                    logger.warning(f"Gemini ({model_name}) error: {e}")
-                    break
+                parsed = json.loads(raw_text)
+                return {
+                    "reply": str(parsed.get("reply", "")).strip(),
+                    "send_bank": bool(parsed.get("send_bank", False)),
+                    "send_samples": bool(parsed.get("send_samples", False)),
+                    "send_proofs": bool(parsed.get("send_proofs", False)),
+                    "send_vip_link": bool(parsed.get("send_vip_link", False))
+                }
+            except Exception as e:
+                logger.warning(f"Gemini ({model_name}) error: {e}")
+
+    low_msg = user_message.lower().strip()
+    if auto_send_on and awaiting_buy and low_msg in ("ow", "yes", "ow krnw", "ow karanawa", "dan dannam", "gannawa", "buy"):
+        return {
+            "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
+            "send_bank": True,
+            "send_samples": False,
+            "send_proofs": False,
+            "send_vip_link": False
+        }
 
     return None
 
@@ -1725,11 +1733,11 @@ async def process_merged_ai_messages(user_id: int):
     now = datetime.now(timezone.utc)
     user_doc = await users_col.find_one({"_id": user_id}) or {}
 
-    # Re-check if Admin replied during the 3-second buffer window
+    # Re-check if Admin replied within the last 15 minutes
     last_admin_reply = user_doc.get("last_admin_reply")
     if last_admin_reply and last_admin_reply.tzinfo is None:
         last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
-    if last_admin_reply and (now - last_admin_reply) < timedelta(hours=2):
+    if last_admin_reply and (now - last_admin_reply) < timedelta(minutes=15):
         return
 
     # Show realistic 'typing...' indicator before sending AI response
@@ -1755,13 +1763,19 @@ async def process_merged_ai_messages(user_id: int):
     low_user = combined_text.lower()
     actions_taken = []
 
-    # 1. Dual-Check Samples Auto-Send (once per 24h)
-    ai_promised_samples = "sample" in low_reply or "sample" in low_user or "mnwd tiyenne" in low_user or "monawada thiyenne" in low_user
+    # 1. Dual-Check Samples Auto-Send (once per 15 minutes)
+    ai_promised_samples = (
+        "sample" in low_reply
+        or "sample" in low_user
+        or "smpl" in low_user
+        or "mnwd tiyenne" in low_user
+        or "monawada thiyenne" in low_user
+    )
     if wants_samples or ai_promised_samples:
         last_samples = user_doc.get("last_samples_sent")
         if last_samples and last_samples.tzinfo is None:
             last_samples = last_samples.replace(tzinfo=timezone.utc)
-        if not last_samples or (now - last_samples) > timedelta(hours=24):
+        if not last_samples or (now - last_samples) > timedelta(minutes=15):
             sent_ok = await send_samples_to_user(user_id)
             if sent_ok:
                 await users_col.update_one(
@@ -1771,13 +1785,13 @@ async def process_merged_ai_messages(user_id: int):
                 )
                 actions_taken.append("🖼 Samples")
 
-    # 2. Dual-Check Payment Proofs Auto-Send (once per 24h)
+    # 2. Dual-Check Payment Proofs Auto-Send (once per 15 minutes)
     ai_promised_proofs = "proof" in low_reply or "proof" in low_user
     if wants_proofs or ai_promised_proofs:
         last_proofs = user_doc.get("last_proofs_sent")
         if last_proofs and last_proofs.tzinfo is None:
             last_proofs = last_proofs.replace(tzinfo=timezone.utc)
-        if not last_proofs or (now - last_proofs) > timedelta(hours=24):
+        if not last_proofs or (now - last_proofs) > timedelta(minutes=15):
             sent_ok = await send_payment_proofs_to_user(user_id, include_footer=False)
             if sent_ok:
                 await users_col.update_one(
@@ -1945,7 +1959,7 @@ async def private_message_router(event):
                                 parse_mode="md"
                             )
                             await append_chat_history(target_uid, "model", event.text)
-                        # Pause AI for 2 hours when Admin manually replies
+                        # Pause AI for 15 minutes when Admin manually replies
                         await users_col.update_one(
                             {"_id": target_uid},
                             {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
@@ -2030,7 +2044,7 @@ async def private_message_router(event):
         await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event)
         return
 
-    # 2. Check if AI Auto-Reply is active & Admin hasn't replied within last 2 hours
+    # 2. Check if AI Auto-Reply is active & Admin hasn't replied within last 15 minutes
     now = datetime.now(timezone.utc)
     default_state = is_sl_night_window()
     ai_on = await get_setting("ai_enabled", default_state)
@@ -2038,7 +2052,7 @@ async def private_message_router(event):
     if last_admin_reply and last_admin_reply.tzinfo is None:
         last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
 
-    admin_active_recently = bool(last_admin_reply and (now - last_admin_reply) < timedelta(hours=2))
+    admin_active_recently = bool(last_admin_reply and (now - last_admin_reply) < timedelta(minutes=15))
 
     if ai_on and GEMINI_API_KEY and event.text and not admin_active_recently:
         ai_msg_buffer.setdefault(user_id, []).append({
