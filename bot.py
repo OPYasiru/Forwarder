@@ -39,6 +39,8 @@ SL_TZ = timezone(timedelta(hours=5, minutes=30))
 NIGHT_START_HOUR = 20  # 8:00 PM SL Time -> Auto ON
 NIGHT_END_HOUR = 6     # 6:00 AM SL Time -> Auto OFF
 
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
+
 
 # ==============================================================================
 # ---------------- CUSTOMIZABLE MESSAGES & BUTTONS (EDIT HERE) -----------------
@@ -433,6 +435,43 @@ def extract_json_object(raw_text: str):
     return None
 
 
+def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool) -> bool:
+    """
+    Returns True ONLY when the user explicitly confirms they are paying/joining right now
+    (after being asked) OR directly asks for bank/account details.
+    """
+    if not text:
+        return False
+    low = text.lower().strip()
+
+    # Direct requests for bank/account details
+    bank_phrases = (
+        "acc no", "account no", "account number", "account details",
+        "bank detail", "bank details", "payment detail", "payment details",
+        "acc eka", "account eka", "bank eka", "slip eka danna acc", "details danna",
+        "details ewanna", "details denna"
+    )
+    if any(p in low for p in bank_phrases):
+        return True
+
+    # Affirmative replies when bot already asked "VIP buy කරනවද? දැන් payment එක කරනවද?"
+    if awaiting_buy:
+        negatives = ("passe", "heta", "epaa", "epa", "ba", "baha", "na", "naha", "no", "later", "පස්සෙ", "හෙට", "එපා", "බෑ", "නෑ")
+        if any(n in low for n in negatives):
+            return False
+
+        yes_phrases = (
+            "ow", "oww", "owww", "yes", "yep", "yeah", "ok", "okay", "hari", "ela",
+            "dan dannam", "dan karanawa", "dan krnw", "ow krnw", "ow karanawa",
+            "gannawa", "join wenna", "pay karanawa", "pay krnw", "karannam", "karanawa",
+            "ඔව්", "ඔව්ව්", "හරි", "එල", "දැන් දාන්නම්", "දැන් කරන්නම්", "කරන්නම්", "ගන්නවා"
+        )
+        if any(y in low for y in yes_phrases):
+            return True
+
+    return False
+
+
 async def is_user_currently_vip(user_id: int) -> bool:
     """Checks DB and live VIP channel membership to prevent generating links for existing VIPs."""
     doc = await users_col.find_one({"_id": user_id}, {"is_vip": 1}) or {}
@@ -661,6 +700,7 @@ async def send_samples_to_user(user_id: int) -> bool:
         logger.error(f"Error sending samples: {e}")
     return False
 
+
 # ---------------- GEMINI VISION: REAL PAYMENT SLIP VERIFIER ----------------
 async def verify_payment_slip_image(msg) -> bool:
     """
@@ -702,12 +742,9 @@ async def verify_payment_slip_image(msg) -> bool:
 
         async with ClientSession() as session:
             for model_name in models:
-                url = (
-                    f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
-                    f"{model_name}:generateContent?key={GEMINI_API_KEY}"
-                )
+                url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
                 try:
-                    async with session.post(url, json=payload, timeout=15) as resp:
+                    async with session.post(url, json=payload, timeout=20) as resp:
                         if resp.status != 200:
                             continue
                         data = await resp.json()
@@ -730,7 +767,7 @@ async def verify_payment_slip_image(msg) -> bool:
     return True
 
 
-# ---------------- FREE GEMINI AI ENGINE (MULTI-TURN MERGE + 2026 FAILOVER) ----------------
+# ---------------- FREE GEMINI AI ENGINE (HUMAN-LIKE CONTEXT + STRICT BANK GATE) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
     Calls Google Gemini Free API with sanitized alternating conversation history
@@ -748,25 +785,31 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     is_vip = bool(user_doc.get("is_vip", False))
 
     system_prompt = (
-        "You are a friendly Sri Lankan Telegram VIP channel support assistant chatting directly like the human admin.\n"
-        "STRICT RULES:\n"
-        "1. Reply VERY SHORT (maximum 1 to 2 short sentences). NEVER write long paragraphs.\n"
-        "2. Match the user's language naturally (Sinhala, Singlish like 'ow bro', 'rs 500yi', or English).\n"
-        "3. Use ONLY the VIP Details and Channel Rules below. NEVER write bank account numbers or invite links in your reply text.\n"
-        "4. If user asks what is inside VIP or asks for samples/previews ('mnwd tiyenne', 'sample', 'ko sample', 'monawada thiyenne'), set send_samples=true and reply briefly.\n"
-        "5. If user asks for payment proofs ('proof', 'proof balanna', 'proofs nadda'), set send_proofs=true and reply briefly.\n"
-        "6. If user asks for bank details/account number ('acc no', 'bank details', 'koo bank detail') OR confirms they want to join/pay NOW ('ow', 'oww', 'ow krnw', 'yes', 'dan dannam', 'join wenna one'), set send_bank=true and reply briefly that bank details are sent.\n"
-        "7. If user asks for the VIP link again or says link isn't working ('link eka ewanna', 'ko link', 'join wenna bane'), set send_vip_link=true.\n"
-        "8. If user is just saying 'hi' or says they will pay later ('passe dannam', 'heta dannam'), ALWAYS keep send_bank=false.\n\n"
+        "You are a friendly, natural Sri Lankan Telegram VIP channel admin chatting directly with a customer.\n"
+        "PERSONALITY & STYLE:\n"
+        "- Sound 100% like a real Sri Lankan human admin (casual, warm, concise — 1 to 2 short sentences max).\n"
+        "- Match the user's exact language/script: if they write in Sinhala Unicode ('ඔව්', 'කීයද'), reply in natural Sinhala; if Singlish ('ow bro', 'keeyada'), reply in Singlish; if English, reply in English.\n"
+        "- Read the full conversation history carefully so you never repeat yourself or give generic replies.\n"
+        "- NEVER write bank account numbers or VIP invite links inside your reply text.\n\n"
+        "STRICT ACTION RULES:\n"
+        "1. send_bank=true ONLY IF:\n"
+        "   (a) The user explicitly asks for bank/account details ('acc no', 'bank details', 'account details', 'details danna'), OR\n"
+        "   (b) You/bot already asked if they are paying now (awaiting_buy_confirm=true) AND the user clearly says YES ('ow', 'ඔව්', 'yes', 'dan dannam', 'hari').\n"
+        "   -> If user just says 'mata join wenna one' or 'VIP ganna one' for the FIRST time without confirming payment yet, keep send_bank=false, set ask_buy_confirm=true, and ask if they are ready to make the payment now (e.g., 'Ela bro! Dan payment eka karanawada?').\n"
+        "   -> If user says they will pay later ('passe dannam', 'heta dannam'), keep send_bank=false.\n"
+        "2. send_samples=true IF user asks what content is inside VIP or asks for samples/previews ('sample', 'mnwd tiyenne', 'monawada thiyenne', 'aluth ewa watenawada').\n"
+        "3. send_proofs=true IF user asks for payment proofs ('proof', 'proofs nadda', 'proof balanna').\n"
+        "4. send_vip_link=true IF user already paid and asks for the VIP link again or says link isn't working.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"CHANNEL RULES:\n{ai_rules}\n\n"
-        f"STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, has_active_link={has_active_link}\n\n"
-        'Respond ONLY with valid JSON: {"reply": "short text", "send_bank": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
+        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, has_active_link={has_active_link}\n\n"
+        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
     )
 
     # Merge consecutive same-role turns so Gemini API NEVER throws 400 Bad Request
-    raw_history = list(user_doc.get("chat_history", [])[-6:])
-    raw_history.append({"role": "user", "text": user_message})
+    raw_history = list(user_doc.get("chat_history", [])[-8:])
+    if not raw_history or raw_history[-1].get("role") != "user" or raw_history[-1].get("text") != user_message:
+        raw_history.append({"role": "user", "text": user_message})
 
     contents = []
     for turn in raw_history:
@@ -790,15 +833,11 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
 
     async with ClientSession() as session:
         for model_name in models:
-            url = (
-                f"[https://generativelanguage.googleapis.com/v1beta/models/](https://generativelanguage.googleapis.com/v1beta/models/)"
-                f"{model_name}:generateContent?key={GEMINI_API_KEY}"
-            )
+            url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
             gen_config = {
-                "temperature": 0.4,
-                "maxOutputTokens": 180
+                "temperature": 0.45,
+                "maxOutputTokens": 200
             }
-            # Gemma models do not support responseMimeType=application/json
             if not model_name.startswith("gemma"):
                 gen_config["responseMimeType"] = "application/json"
 
@@ -811,7 +850,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
             }
 
             try:
-                async with session.post(url, json=payload, timeout=12) as resp:
+                async with session.post(url, json=payload, timeout=20) as resp:
                     if resp.status == 429:
                         logger.warning(f"Gemini ({model_name}) 429 Rate Limit - switching model...")
                         continue
@@ -833,6 +872,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                     return {
                         "reply": str(parsed.get("reply", "")).strip(),
                         "send_bank": bool(parsed.get("send_bank", False)),
+                        "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
                         "send_samples": bool(parsed.get("send_samples", False)),
                         "send_proofs": bool(parsed.get("send_proofs", False)),
                         "send_vip_link": bool(parsed.get("send_vip_link", False))
@@ -1416,7 +1456,6 @@ async def callback_handler(event):
                 "created_at": datetime.now(timezone.utc)
             })
 
-            # Send questions with natural human typing delays
             asyncio.create_task(send_human_buy_questions(user_id))
         else:
             await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
@@ -1754,7 +1793,7 @@ async def process_user_album(key):
 async def process_merged_ai_messages(user_id: int):
     """
     Waits 3 seconds to merge rapid messages, locks during generation so new messages
-    never cancel an in-flight reply, and guarantees a response once typing starts.
+    never cancel an in-flight reply, and sends Bank Details ONLY upon explicit confirmation/request.
     """
     try:
         await asyncio.sleep(3.0)
@@ -1790,23 +1829,25 @@ async def process_merged_ai_messages(user_id: int):
 
             default_state = is_sl_night_window()
             auto_send_on = await get_setting("auto_send_enabled", default_state)
+            awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
             low_user = combined_text.lower().strip()
-            confirm_words = ("ow", "oww", "owww", "yes", "ow krnw", "ow karanawa", "dan dannam", "gannawa", "buy", "hari")
 
-            # Never-silent fallback if API fails or times out after showing typing...
+            # Smart context-aware fallback ONLY if API fails/times out
             if not ai_result or not ai_result.get("reply"):
-                if auto_send_on and (user_doc.get("awaiting_buy_confirm", False) or any(w == low_user for w in confirm_words)):
+                if auto_send_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy):
                     ai_result = {
                         "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
                         "send_bank": True,
+                        "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
                         "send_vip_link": False
                     }
-                elif "sample" in low_user or "smpl" in low_user:
+                elif any(w in low_user for w in ("sample", "smpl", "mnwd tiyenne", "monawada thiyenne")):
                     ai_result = {
                         "reply": "Aniwa bro, sample tika me danawa balanna!",
                         "send_bank": False,
+                        "ask_buy_confirm": False,
                         "send_samples": True,
                         "send_proofs": False,
                         "send_vip_link": False
@@ -1815,14 +1856,25 @@ async def process_merged_ai_messages(user_id: int):
                     ai_result = {
                         "reply": "Aniwa bro, payment proofs tika me danawa!",
                         "send_bank": False,
+                        "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": True,
                         "send_vip_link": False
                     }
+                elif any(w in low_user for w in ("join", "ganna", "buy", "vip")):
+                    ai_result = {
+                        "reply": "Ela bro! VIP Rs. 500yi, dan payment eka karanawada?",
+                        "send_bank": False,
+                        "ask_buy_confirm": True,
+                        "send_samples": False,
+                        "send_proofs": False,
+                        "send_vip_link": False
+                    }
                 else:
                     ai_result = {
-                        "reply": "Ow bro kiyanna, VIP join wenna one da?",
+                        "reply": "Ow bro kiyanna, VIP details dennamda?",
                         "send_bank": False,
+                        "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
                         "send_vip_link": False
@@ -1833,6 +1885,7 @@ async def process_merged_ai_messages(user_id: int):
             await asyncio.sleep(delay_sec)
 
             wants_bank = ai_result.get("send_bank", False)
+            ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
             wants_samples = ai_result.get("send_samples", False)
             wants_proofs = ai_result.get("send_proofs", False)
             wants_vip_link = ai_result.get("send_vip_link", False)
@@ -1845,7 +1898,15 @@ async def process_merged_ai_messages(user_id: int):
             low_reply = reply_text.lower()
             actions_taken = []
 
-            # 1. Dual-Check Samples Auto-Send (once per 15 minutes)
+            # Mark awaiting_buy_confirm=True if AI just asked "dan payment eka karanawada?"
+            if ask_buy_confirm or ("payment" in low_reply and "?" in low_reply):
+                await users_col.update_one(
+                    {"_id": user_id},
+                    {"$set": {"awaiting_buy_confirm": True}},
+                    upsert=True
+                )
+
+            # 1. Samples Auto-Send (once per 15 minutes)
             ai_promised_samples = (
                 "sample" in low_reply
                 or "sample" in low_user
@@ -1867,7 +1928,7 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("🖼 Samples")
 
-            # 2. Dual-Check Payment Proofs Auto-Send (once per 15 minutes)
+            # 2. Payment Proofs Auto-Send (once per 15 minutes)
             ai_promised_proofs = "proof" in low_reply or "proof" in low_user
             if wants_proofs or ai_promised_proofs:
                 last_proofs = user_doc.get("last_proofs_sent")
@@ -1883,14 +1944,8 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("✅ Proofs")
 
-            # 3. Dual-Check Bank Details Auto-Send (when Auto-Send is ON)
-            ai_promised_bank = (
-                "bank detail" in low_reply
-                or "payment detail" in low_reply
-                or "acc no" in low_reply
-                or "account detail" in low_reply
-            )
-            if auto_send_on and (wants_bank or ai_promised_bank):
+            # 3. Strict Bank Details Gate: Send ONLY when Auto-Send is ON AND user confirmed/requested bank details
+            if auto_send_on and (wants_bank or is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy)):
                 sent_now = await send_bank_details_to_user(user_id)
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
@@ -1932,7 +1987,6 @@ async def process_merged_ai_messages(user_id: int):
             })
         finally:
             ai_in_flight.discard(user_id)
-            # If user sent new messages while AI was generating, process them immediately next
             if ai_msg_buffer.get(user_id):
                 ai_msg_tasks[user_id] = asyncio.create_task(process_merged_ai_messages(user_id))
 
