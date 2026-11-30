@@ -36,8 +36,6 @@ PORT = int(os.environ.get("PORT", 10000))
 
 # Sri Lanka Timezone (UTC +5:30)
 SL_TZ = timezone(timedelta(hours=5, minutes=30))
-NIGHT_START_HOUR = 20  # 8:00 PM SL Time -> Auto ON
-NIGHT_END_HOUR = 6     # 6:00 AM SL Time -> Auto OFF
 
 GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
@@ -62,8 +60,18 @@ BTN_BACK = "🔙 Back"
 BTN_ADMIN_SEND_BANK = "✅ Send Payment Details"
 BTN_ADMIN_IGNORE = "❌ Ignore"
 BTN_ADMIN_SEND_VIP = "💎 Send VIP Invite Link"
+BTN_CANCEL_INLINE = "❌ Cancel"
+BTN_DONE_INLINE = "✅ Done"
 
-# 4. Default VIP Details
+# 4. Hardcoded Telegram Stars Payment Link
+STAR_PAYMENT_LINK = "https://t.me/+Yseo6YcZJiFhZjk1"
+STAR_PAYMENT_MSG = (
+    "⭐ **Telegram Stars Payment**\n"
+    "පහළ link එකෙන් Stars payment කරලා කෙළින්ම VIP channel එකට join වෙන්න පුළුවන් (Slip එවන්න ඕනෙ නැහැ):\n"
+    f"{STAR_PAYMENT_LINK}"
+)
+
+# 5. Default VIP Details
 DEFAULT_VIP_TEXT = (
     "**VIP Membership**\n"
     "• Full access to all exclusive videos & photos\n"
@@ -75,7 +83,7 @@ DEFAULT_VIP_TEXT = (
     "• මිල: රු. 500"
 )
 
-# 5. Default Bank Details
+# 6. Default Bank Details
 DEFAULT_BANK_TEXT = (
     "**Payment Details**\n"
     "Bank: XXXX\n"
@@ -83,31 +91,50 @@ DEFAULT_BANK_TEXT = (
     "Name: XXXX"
 )
 
-# 6. Default AI Rules / Channel Info (Adult 18+ Private VIP Channel)
+# 7. Default AI Rules / Channel Info (Adult 18+ Private VIP Channel)
 DEFAULT_AI_RULES = (
-    "You are a real, casual Sri Lankan 18+ private VIP channel admin chatting directly with users.\n"
-    "Rules:\n"
-    "- Read previous messages and current user state carefully before replying. Never repeat yourself or ask unrelated questions.\n"
-    "- Reply short (1-2 lines), natural, and match the user's language (Sinhala, Singlish, or English).\n"
-    "- Never put bank account numbers or VIP links in your reply text.\n"
-    "- Only send bank details if the user asks for bank/account details OR says yes after being asked if they are paying now.\n"
-    "- Check recent chat history before sending bank details: if bank details were just sent and the user is asking for account number or bank details again, set send_bank=true so they get the bank details message cleanly.\n"
-    "- If a VIP link was already sent, never ask for payment or a slip again; tell them to join using the link sent.\n"
-    "- For unexpected/random questions, reply naturally without making up fake info. If the user says ok/bye/thanks to end the chat, close politely without pushing payment questions."
+    "You are the real human owner and admin of a Sri Lankan private adult (18+ nude/NSFW) VIP Telegram channel. "
+    "Think, read, and reply 100% like a real, sharp-minded Sri Lankan guy managing his own VIP channel.\n\n"
+    "How to Think, Guess Context & Reply Like a Human:\n"
+    "1. Always read the full real-time chat history first before replying. If a user forwards/pastes our own channel promo post back to us and asks 'meka ona' or 'mewada thiyenne', recognize it as our own VIP package description and confirm naturally.\n"
+    "2. Smart Typo & Context Guessing: Sri Lankan users often type fast with heavy typos, missing letters, or shorthand (e.g., 'dneo dnn', 'dan danwa', 'ow krnw', 'acc no denn', 'link ek wda n'). Always look at what happened just before in the chat history to guess what they mean. Never point out or mock their spelling mistakes — just reply naturally to their intended meaning.\n"
+    "3. ONLY if a message is complete gibberish or impossible to guess even after checking the chat history, ask briefly in 1 short line (e.g., 'Therune na mchn, mokakda ahuwe?') — never make up fake promises.\n"
+    "4. Keep replies cool, calm, and concise (1-2 short lines max). Sound like a confident real admin, never a pushy salesperson or a scripted bot.\n\n"
+    "Tone & Language Rules:\n"
+    "- Strictly match the user's exact script:\n"
+    "  - Singlish (English letters) -> reply 100% in natural Sri Lankan Singlish using English alphabet letters ONLY. Never output Sinhala Unicode letters when the user writes in Singlish.\n"
+    "  - Sinhala Unicode -> reply in natural Sinhala Unicode.\n"
+    "  - English -> reply in English.\n"
+    "- Never use weird translated words, buddy/hangout slang ('set wemu', 'hamuwemu'), or desperate/rushing words ('ikmanata', 'danma danna').\n"
+    "- When a user closes the chat ('hari', 'ahh hari', 'ok', 'thanks'), reply ONLY with a cool, simple close like 'Ela mchn.' or 'Hari mchn.' — nothing extra.\n\n"
+    "Channel & Payment Facts (Ground Truth):\n"
+    "- VIP Package: Rs. 500/- one-time fee for Lifetime Access to our private 18+ adult/nude channel (2000+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
+    "- Accepted Payment Methods (ONLY these 2):\n"
+    "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto).\n"
+    "  2. Telegram Stars Payment: If a user asks to pay with Telegram Stars ('star payment', 'stars walin barida'), set send_star_link=true and DO NOT trigger bank details.\n\n"
+    "Strict Bank Details Action Rule:\n"
+    "- Check the chat history first:\n"
+    "  - Trigger Bank Details (send_bank=true) ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer AND bank details have NOT been sent yet.\n"
+    "  - Once bank details have been sent in the chat above, NEVER trigger Bank Details again for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other payment questions — just reply with short text (e.g., 'Ela mchn, dala slip eka ewanna.').\n"
+    "  - Only re-send Bank Details if the user explicitly asks to see the account number again.\n"
+    "- When triggering Bank Details, say 'Ela mchn, menna account details tika, payment eka karala slip eka ewanna.' Never write bank account numbers or links inside your text reply.\n\n"
+    "Edge Cases & Off-Topic Guard:\n"
+    "- If a VIP link was already sent, never ask for payment or a slip again; remind them to join using the link sent above.\n"
+    "- If a user sends unrelated spam, jokes, or random off-topic questions, do not play along — redirect in 1 short line ('Mchn meka VIP channel admin chat eka, VIP join wenna details oneda?')."
 )
 
-# 7. Text appended below Bank Details when sent to user
+# 8. Text appended below Bank Details when sent to user
 BANK_SLIP_INSTRUCTION = "Payment එක කරලා slip එක (Photo/PDF) එවන්න. ⭕"
 
-# 8. Payment Proofs Section Texts
+# 9. Payment Proofs Section Texts
 PROOFS_FOOTER_TEXT = "මෙතන Proofs ටිකයි තියෙන්නෙ...\nවැඩි විස්තර දැනගන්න msg එකක් දාන්න..💌 "
 NO_PROOFS_ALERT_TEXT = "No payment proofs available right now."
 
-# 9. Auto-Mode Two-Message Buy Confirmation Questions
+# 10. Auto-Mode Two-Message Buy Confirmation Questions
 BUY_Q1_TEXT = "VIP buy කරනවද bro?"
 BUY_Q2_TEXT = "දැන් payment එක කරනවද?"
 
-# 10. User Auto-Replies & Confirmations
+# 11. User Auto-Replies & Confirmations
 REQUEST_SENT_TEXT = (
     "**Request sent!** ⏳\n"
     "Admin ඉක්මනට Payment details දාවි.."
@@ -133,7 +160,7 @@ LINK_ALREADY_SENT_REPLY = "Link eka kalin ewala thiyenne bro, uda thiyena link e
 VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
 PAYMENT_REMINDER_24H_TEXT = "Payment එක කරනවද.."
 
-# 11. Admin Notifications & Warnings
+# 12. Admin Notifications & Warnings
 ADMIN_BANK_SENT_TEXT = "✅ **Bank Details Sent** •"
 ADMIN_IGNORED_TEXT = "❌ **Request Ignored** •"
 ADMIN_VIP_SENT_TEXT = "✅ **VIP Invite Link Sent** •"
@@ -164,6 +191,12 @@ MAIN_BUTTONS = [
     [Button.inline(BTN_REQUEST_BANK, b"req_pay")]
 ]
 
+CANCEL_INPUT_BUTTONS = [[Button.inline(BTN_CANCEL_INLINE, b"admin_cancel_input")]]
+MEDIA_COLLECT_BUTTONS = [[
+    Button.inline(BTN_DONE_INLINE, b"admin_done_media"),
+    Button.inline(BTN_CANCEL_INLINE, b"admin_cancel_input")
+]]
+
 # ---------------- TELETHON CLIENT ----------------
 bot = TelegramClient("bot_session", API_ID, API_HASH)
 
@@ -184,7 +217,6 @@ ai_in_flight = set()
 
 admin_input_mode = None  # None | "vip" | "bank" | "rules" | "proofs" | "samples" | "broadcast"
 media_collect_list = []
-media_collect_task = None
 
 spam_tracker = {}
 
@@ -192,26 +224,6 @@ spam_tracker = {}
 # ---------------- SRI LANKA TIME HELPERS ----------------
 def get_sl_now() -> datetime:
     return datetime.now(SL_TZ)
-
-
-def is_sl_night_window(sl_dt: datetime = None) -> bool:
-    """Returns True between 8:00 PM (20:00) and 6:00 AM (06:00) Sri Lanka Time."""
-    if sl_dt is None:
-        sl_dt = get_sl_now()
-    return sl_dt.hour >= NIGHT_START_HOUR or sl_dt.hour < NIGHT_END_HOUR
-
-
-def get_current_schedule_period(sl_dt: datetime = None) -> str:
-    """Returns a unique period key so manual overrides remain respected until the next 8PM/6AM boundary."""
-    if sl_dt is None:
-        sl_dt = get_sl_now()
-    if sl_dt.hour >= NIGHT_START_HOUR:
-        return f"NIGHT_{sl_dt.strftime('%Y-%m-%d')}"
-    elif sl_dt.hour < NIGHT_END_HOUR:
-        prev_day = (sl_dt - timedelta(days=1)).strftime("%Y-%m-%d")
-        return f"NIGHT_{prev_day}"
-    else:
-        return f"DAY_{sl_dt.strftime('%Y-%m-%d')}"
 
 
 # ---------------- DATABASE INDEXES ----------------
@@ -265,18 +277,31 @@ async def set_setting(key, value):
     )
 
 
+async def is_auto_pilot_enabled() -> bool:
+    """Single master switch for Auto Pilot (migrates old ai_enabled flag seamlessly)."""
+    val = await get_setting("auto_pilot", None)
+    if val is not None:
+        return bool(val)
+    legacy = await get_setting("ai_enabled", True)
+    await set_setting("auto_pilot", bool(legacy))
+    return bool(legacy)
+
+
 async def append_chat_history(user_id: int, role: str, text: str):
-    """Keeps the last 10 conversation turns in MongoDB so AI remembers context across day/night."""
+    """
+    Real-time conversation timeline sync (capped at last 30 turns via $slice: -30
+    so MongoDB storage stays tiny while keeping complete context).
+    """
     if not text:
         return
-    clean_txt = text.strip()[:400]
+    clean_txt = text.strip()[:450]
     await users_col.update_one(
         {"_id": user_id},
         {
             "$push": {
                 "chat_history": {
                     "$each": [{"role": role, "text": clean_txt}],
-                    "$slice": -10
+                    "$slice": -30
                 }
             }
         },
@@ -310,24 +335,8 @@ async def send_human_buy_questions(user_id: int):
         logger.error(f"Error sending buy questions to {user_id}: {e}")
 
 
-async def sync_schedule_on_startup():
-    """Ensures AI Reply & Auto Send match SL time (8PM-6AM ON, 6AM-8PM OFF) if period changed while offline."""
-    sl_now = get_sl_now()
-    current_period = get_current_schedule_period(sl_now)
-    last_period = await get_setting("last_schedule_period", None)
-
-    if last_period != current_period:
-        night_active = is_sl_night_window(sl_now)
-        await set_setting("ai_enabled", night_active)
-        await set_setting("auto_send_enabled", night_active)
-        await set_setting("last_schedule_period", current_period)
-        logger.info(f"Startup schedule synced ({current_period}): AI & Auto-Send = {night_active}")
-
-
 async def build_control_panel():
-    default_state = is_sl_night_window()
-    ai_on = await get_setting("ai_enabled", default_state)
-    auto_send_on = await get_setting("auto_send_enabled", default_state)
+    auto_pilot_on = await is_auto_pilot_enabled()
     reminder_on = await get_setting("reminder_enabled", True)
     proof_ids = await get_setting("proof_msg_ids", [])
     sample_ids = await get_setting("sample_msg_ids", [])
@@ -339,42 +348,39 @@ async def build_control_panel():
     vip_count = await users_col.count_documents({"is_vip": True})
     blocked_count = await users_col.count_documents({"is_blocked": True})
 
-    ai_badge = "🟢 ON" if ai_on else "🔴 OFF"
-    auto_badge = "🟢 ON" if auto_send_on else "🔴 OFF"
+    pilot_badge = "🟢 ON" if auto_pilot_on else "🔴 OFF"
     rem_badge = "🟢 ON" if reminder_on else "🔴 OFF"
     sl_time_str = get_sl_now().strftime("%I:%M %p")
 
     text = (
         f"⚙️ **Bot Control Panel**\n"
-        f"🕒 **SL Time:** {sl_time_str} (Auto: 8 PM – 6 AM)\n\n"
+        f"🕒 **SL Time:** {sl_time_str}\n\n"
         f"🤖 **Active Users:** {active_users_count}\n"
         f"👑 **VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}\n"
         f"🖼 **Saved Proofs:** {len(proof_ids)} | **Samples:** {len(sample_ids)}\n\n"
-        f"• **AI Reply:** {ai_badge}\n"
-        f"• **Auto Send:** {auto_badge}\n"
+        f"• **Auto Pilot:** {pilot_badge}\n"
         f"• **24h Reminder:** {rem_badge}"
     )
 
     buttons = [
         [
-            Button.inline(f"🤖 AI Reply: {ai_badge}", b"toggle_ai"),
-            Button.inline(f"⚡ Auto Send: {auto_badge}", b"toggle_autosend")
+            Button.inline(f"Auto Pilot: {pilot_badge}", b"toggle_autopilot"),
+            Button.inline(f"⏰ 24h Reminder: {rem_badge}", b"toggle_reminder")
         ],
         [
-            Button.inline(f"⏰ 24h Reminder: {rem_badge}", b"toggle_reminder"),
-            Button.inline("🧠 AI Rules", b"panel_ai_rules")
+            Button.inline("🧠 AI Rules", b"panel_ai_rules"),
+            Button.inline("💎 VIP Details", b"panel_vip_details")
         ],
         [
-            Button.inline("💎 VIP Details", b"panel_vip_details"),
-            Button.inline("🏦 Bank Details", b"panel_bank_details")
+            Button.inline("🏦 Bank Details", b"panel_bank_details"),
+            Button.inline("📸 Update Proofs", b"panel_update_proofs")
         ],
         [
-            Button.inline("📸 Update Proofs", b"panel_update_proofs"),
-            Button.inline("🖼 Samples", b"panel_update_samples")
+            Button.inline("🖼 Samples", b"panel_update_samples"),
+            Button.inline("📢 Broadcast", b"panel_broadcast")
         ],
         [
-            Button.inline("📢 Broadcast", b"panel_broadcast"),
             Button.inline("🔄 Refresh", b"refresh_panel")
         ]
     ]
@@ -443,28 +449,36 @@ def extract_json_object(raw_text: str):
     return None
 
 
+def detect_script_hint(text: str) -> str:
+    """Detects whether the user is writing in Sinhala Unicode, Singlish, or English."""
+    if not text:
+        return "SINGLISH"
+    if re.search(r"[\u0D80-\u0DFF]", text):
+        return "SINHALA_UNICODE"
+    singlish_markers = (
+        "mchn", "machan", "mn", "man", "mama", "oya", "oyata", "eka", "ekak",
+        "danna", "dannam", "danagamn", "danawa", "ewanna", "denna", "barida",
+        "puluwanda", "thiyenawada", "tiyenawada", "mokakda", "kohomada", "hari",
+        "ela", "ow", "na", "nadda", "ganna", "karanawa", "krnw", "salli", "awlak"
+    )
+    low = text.lower()
+    if any(re.search(rf"\b{w}\b", low) for w in singlish_markers):
+        return "SINGLISH"
+    return "ENGLISH_OR_SINGLISH"
+
+
 def format_history_summary(user_doc: dict) -> str:
-    """Formats recent conversation turns into a clear summary for context & duplicate checks."""
+    """Formats recent conversation turns into a clear timeline for context & duplicate checks."""
     hist = user_doc.get("chat_history", []) or []
     if not hist:
         return "No prior conversation history."
     lines = []
-    for turn in hist[-10:]:
-        who = "Bot/Admin" if turn.get("role") == "model" else "User"
+    for turn in hist[-25:]:
+        who = "Admin/Bot" if turn.get("role") == "model" else "User"
         txt = (turn.get("text") or "").strip().replace("\n", " ")
         if txt:
-            lines.append(f"- {who}: {txt[:220]}")
+            lines.append(f"- [{who}]: {txt[:260]}")
     return "\n".join(lines) if lines else "No prior conversation history."
-
-
-def bank_already_sent_recently(user_doc: dict, minutes: int = 5) -> bool:
-    """Checks whether bank details were already sent within the given recent window."""
-    last_bank = user_doc.get("last_bank_sent")
-    if not last_bank:
-        return False
-    if last_bank.tzinfo is None:
-        last_bank = last_bank.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - last_bank) < timedelta(minutes=minutes)
 
 
 def is_closing_message(text: str) -> bool:
@@ -475,7 +489,8 @@ def is_closing_message(text: str) -> bool:
     closing_tokens = (
         "than hode", "ehenm than", "ehenam than", "hri mchn", "hari mchn", "hari machan",
         "passe balamu", "heta balamu", "passe krnm", "heta krnm", "bye", "good bye",
-        "tc bro", "take care", "thanks bro", "tnx bro", "thank you", "ela machan bye"
+        "tc bro", "take care", "thanks bro", "tnx bro", "thank you", "ela machan bye",
+        "ahh hari", "ah hari"
     )
     if any(tok in low for tok in closing_tokens):
         return True
@@ -483,24 +498,35 @@ def is_closing_message(text: str) -> bool:
     return low in exact_closings
 
 
+def is_explicit_bank_re_request(text: str) -> bool:
+    """True ONLY when the user explicitly asks to see the bank account details/number."""
+    if not text:
+        return False
+    low = text.lower().strip()
+    bank_phrases = (
+        "acc no", "account no", "account number", "account details", "account detail",
+        "bank detail", "bank details", "payment detail", "payment details",
+        "acc eka", "account eka", "bank eka", "slip eka danna acc", "details danna",
+        "details ewanna", "details denna", "deteiis", "detalis", "koo details",
+        "koo acc", "bank acc", "acc number", "acc no denn", "acc no dann"
+    )
+    return any(p in low for p in bank_phrases)
+
+
 def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool, link_already_sent: bool) -> bool:
     """
     Returns True ONLY when the user has NOT already been given a VIP invite link,
-    and either explicitly asks for bank/account details (including common typos/variants)
+    and either explicitly asks for bank/account details
     OR says YES to a buy confirmation prompt.
     """
     if not text or link_already_sent:
         return False
     low = text.lower().strip()
 
-    bank_phrases = (
-        "acc no", "account no", "account number", "account details", "account detail",
-        "bank detail", "bank details", "payment detail", "payment details",
-        "acc eka", "account eka", "bank eka", "slip eka danna acc", "details danna",
-        "details ewanna", "details denna", "deteiis", "detalis", "koo details",
-        "koo acc", "bank acc", "acc number"
-    )
-    if any(p in low for p in bank_phrases):
+    if "star" in low:
+        return False
+
+    if is_explicit_bank_re_request(low):
         return True
 
     if awaiting_buy:
@@ -512,7 +538,7 @@ def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool, link_alre
             "ow", "oww", "owww", "yes", "yep", "yeah", "hari", "ela",
             "dan dannam", "dan karanawa", "dan krnw", "ow krnw", "ow karanawa",
             "gannawa", "join wenna", "pay karanawa", "pay krnw", "karannam", "karanawa",
-            "ඔව්", "ඔව්ව්", "හරි", "එල", "දැන් දාන්නම්", "දැන් කරන්නම්", "කරන්නම්", "ගන්නවා"
+            "meka ona", "meka oen", "ඔව්", "ඔව්ව්", "හරි", "එල", "දැන් දාන්නම්", "දැන් කරන්නම්", "කරන්නම්", "ගන්නවා"
         )
         if any(y in low for y in yes_phrases):
             return True
@@ -542,16 +568,19 @@ async def is_user_currently_vip(user_id: int) -> bool:
 
 async def send_bank_details_to_user(target_id: int, force_resend: bool = False) -> bool:
     """
-    Sends bank details safely. Uses a short 5-second burst guard unless force_resend=True,
-    so re-requests after earlier messages are never silently dropped.
+    Sends bank details safely with 1-hour auto-delete, hard duplicate lock (unless force_resend=True),
+    and syncs the action directly into chat_history so AI always remembers it.
     """
     now = datetime.now(timezone.utc)
+    user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1, "awaiting_slip": 1}) or {}
+
     if not force_resend:
-        user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1}) or {}
+        if user_doc.get("awaiting_slip", False):
+            return False
         last_bank = user_doc.get("last_bank_sent")
         if last_bank and last_bank.tzinfo is None:
             last_bank = last_bank.replace(tzinfo=timezone.utc)
-        if last_bank and (now - last_bank) < timedelta(seconds=5):
+        if last_bank and (now - last_bank) < timedelta(minutes=30):
             return False
 
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
@@ -562,7 +591,8 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         parse_mode="md",
         noforwards=True
     )
-    await schedule_delete(target_id, [sent_bank.id], hours=24)
+    # 1-hour auto-delete for bank details
+    await schedule_delete(target_id, [sent_bank.id], hours=1)
     await schedule_payment_reminder(target_id, hours=24)
     await users_col.update_one(
         {"_id": target_id},
@@ -574,6 +604,19 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         }},
         upsert=True
     )
+    await append_chat_history(target_id, "model", "(Sent Bank Account Details Block to User)")
+    return True
+
+
+async def send_star_payment_link_to_user(target_id: int) -> bool:
+    """Sends the hardcoded Telegram Stars payment link and logs it to real-time chat history."""
+    await bot.send_message(target_id, STAR_PAYMENT_MSG, parse_mode="md", link_preview=False)
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {"star_link_sent": True, "last_star_sent": datetime.now(timezone.utc)}},
+        upsert=True
+    )
+    await append_chat_history(target_id, "model", f"(Sent Telegram Stars Payment Link: {STAR_PAYMENT_LINK})")
     return True
 
 
@@ -588,6 +631,7 @@ async def send_vip_invite_to_user(target_id: int):
 
     if await is_user_currently_vip(target_id):
         await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
+        await append_chat_history(target_id, "model", f"(Informed user they are already a VIP member)")
         return target_link, "already_vip"
 
     now = datetime.now(timezone.utc)
@@ -603,6 +647,7 @@ async def send_vip_invite_to_user(target_id: int):
             f"{VIP_LINK_CONFIRMED_TEXT}\n{existing_link}",
             link_preview=False
         )
+        await append_chat_history(target_id, "model", "(Re-sent existing 1-Time VIP Invite Link)")
         return target_link, "reused"
 
     raw_name = " ".join(
@@ -636,6 +681,7 @@ async def send_vip_invite_to_user(target_id: int):
         }},
         upsert=True
     )
+    await append_chat_history(target_id, "model", "(Sent 1-Time VIP Invite Link after payment confirmation)")
     return target_link, "created"
 
 
@@ -651,45 +697,64 @@ async def delete_proof_album_ids(user_id: int, ids_part: str):
 
 
 async def send_protected_media_group(user_id: int, msg_ids: list):
-    """Sends stored admin media IDs as a protected album/media list and returns sent IDs."""
+    """
+    Sends stored admin media IDs (photos AND videos together in album chunks up to 10)
+    as a protected media group and returns all sent message IDs.
+    """
     stored_msgs = await bot.get_messages(ADMIN_ID, ids=msg_ids)
     valid_msgs = [m for m in stored_msgs if has_real_media(m)]
     if not valid_msgs:
         return []
 
     sent_ids = []
-    photo_msgs = [m for m in valid_msgs if getattr(m, "photo", None)]
+    if len(valid_msgs) == 1:
+        sent_msg = await bot.send_file(user_id, valid_msgs[0].media, noforwards=True)
+        return [sent_msg.id]
 
-    if len(valid_msgs) == 1 or len(photo_msgs) != len(valid_msgs):
-        for m in valid_msgs:
+    # Group photos & videos into albums of max 10 items
+    for i in range(0, len(valid_msgs), 10):
+        chunk = valid_msgs[i:i + 10]
+        multi_media = []
+        for m in chunk:
+            if getattr(m, "photo", None):
+                input_media = types.InputMediaPhoto(
+                    id=types.InputPhoto(
+                        id=m.photo.id,
+                        access_hash=m.photo.access_hash,
+                        file_reference=m.photo.file_reference
+                    )
+                )
+                multi_media.append(types.InputSingleMedia(media=input_media, message=""))
+            elif getattr(m, "document", None):
+                input_media = types.InputMediaDocument(
+                    id=types.InputDocument(
+                        id=m.document.id,
+                        access_hash=m.document.access_hash,
+                        file_reference=m.document.file_reference
+                    )
+                )
+                multi_media.append(types.InputSingleMedia(media=input_media, message=""))
+
+        if len(multi_media) > 1:
+            try:
+                res = await bot(functions.messages.SendMultiMediaRequest(
+                    peer=user_id,
+                    multi_media=multi_media,
+                    noforwards=True
+                ))
+                chunk_ids = [
+                    u.id for u in res.updates
+                    if isinstance(u, types.UpdateMessageID)
+                ]
+                sent_ids.extend(chunk_ids)
+                continue
+            except Exception as e:
+                logger.warning(f"SendMultiMediaRequest fallback to individual files: {e}")
+
+        for m in chunk:
             sent_msg = await bot.send_file(user_id, m.media, noforwards=True)
             sent_ids.append(sent_msg.id)
-    else:
-        multi_media = []
-        for m in photo_msgs:
-            input_media = types.InputMediaPhoto(
-                id=types.InputPhoto(
-                    id=m.photo.id,
-                    access_hash=m.photo.access_hash,
-                    file_reference=m.photo.file_reference
-                )
-            )
-            multi_media.append(
-                types.InputSingleMedia(
-                    media=input_media,
-                    message=""
-                )
-            )
 
-        res = await bot(functions.messages.SendMultiMediaRequest(
-            peer=user_id,
-            multi_media=multi_media,
-            noforwards=True
-        ))
-        sent_ids = [
-            u.id for u in res.updates
-            if isinstance(u, types.UpdateMessageID)
-        ]
     return sent_ids
 
 
@@ -729,6 +794,7 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None, include_fo
             all_to_delete.append(footer_msg.id)
 
         await schedule_delete(user_id, all_to_delete, hours=3)
+        await append_chat_history(user_id, "model", "(Sent Payment Proofs Album to User)")
         return True
     except Exception as e:
         logger.error(f"Error sending payment proofs: {e}")
@@ -743,6 +809,7 @@ async def send_samples_to_user(user_id: int) -> bool:
         sent_ids = await send_protected_media_group(user_id, sample_ids)
         if sent_ids:
             await schedule_delete(user_id, sent_ids, hours=3)
+            await append_chat_history(user_id, "model", "(Sent Sample Photos/Videos Album to User)")
             return True
     except Exception as e:
         logger.error(f"Error sending samples: {e}")
@@ -815,50 +882,53 @@ async def verify_payment_slip_image(msg) -> bool:
     return True
 
 
-# ---------------- FREE GEMINI AI ENGINE (HISTORY-AWARE + STRICT BANK GATE) ----------------
+# ---------------- FREE GEMINI AI ENGINE (REAL-TIME MEMORY + STRICT LOCKS) ----------------
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
-    Calls Google Gemini Free API with full recent chat history inspection,
-    user state awareness, and instant failover across 2026 models.
+    Calls Google Gemini Free API with full real-time conversation timeline inspection,
+    user state awareness, script enforcement, and hardcoded action triggers.
     """
     if not GEMINI_API_KEY or not user_message:
         return None
 
     vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     ai_rules = await get_setting("ai_rules", DEFAULT_AI_RULES)
-    auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
+    auto_pilot_on = await is_auto_pilot_enabled()
     awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
     link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
     is_vip = bool(user_doc.get("is_vip", False))
-    recent_bank_sent = bank_already_sent_recently(user_doc, minutes=5)
+    bank_already_sent = bool(awaiting_slip or user_doc.get("last_bank_sent"))
+    script_hint = detect_script_hint(user_message)
     history_summary = format_history_summary(user_doc)
 
     system_prompt = (
-        "You are a friendly, natural Sri Lankan 18+ private VIP channel admin chatting directly with a customer.\n"
-        "PERSONALITY & STYLE:\n"
-        "- Act like a real human admin: smart, adaptive, casual, warm, concise (1 to 2 short sentences max).\n"
-        "- Match the user's exact language/script (Sinhala Unicode, Singlish, or English).\n"
-        "- Check CONVERSATION SUMMARY and CURRENT STATE before deciding actions and writing your reply.\n"
-        "- NEVER write bank account numbers or VIP invite links inside your reply text.\n\n"
-        "HISTORY & BANK DETAILS RULES:\n"
-        "- Before sending bank details, inspect CONVERSATION SUMMARY and recent_bank_sent.\n"
-        "- If bank details were ALREADY sent earlier in this chat AND the user is asking for the account number / bank details AGAIN (e.g., 'koo acc no', 'acc no eka danna', 'details danna'), set send_bank=true so the account details message is sent again clearly, while acknowledging in your reply that you already sent it above.\n"
-        "- If link_already_sent=true or is_vip=true: The user ALREADY submitted their slip and received their VIP invite link! NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to open the VIP invite link already sent above and join.\n"
-        "- If user says bye/ok/thanks/closing words ('hri mchn ehenm than hode bn', 'ok bro', 'passe balamu'): Close politely in 1 short line and do NOT ask payment or buy questions.\n"
-        "- send_bank=true ONLY IF link_already_sent=false AND is_vip=false AND ((a) user explicitly asks for bank/account details, OR (b) awaiting_buy_confirm=true AND user clearly says YES).\n"
-        "- If user wants to join/pay for the FIRST time without confirming payment yet, keep send_bank=false, set ask_buy_confirm=true, and ask if they are ready to make the payment now.\n"
+        "You are the real human owner and admin of a Sri Lankan 18+ private VIP channel chatting directly with a user on Telegram.\n"
+        "CRITICAL LANGUAGE & SCRIPT RULE:\n"
+        f"- Detected user script: {script_hint}.\n"
+        "- If the user wrote in English alphabet letters (Singlish), reply 100% in natural Sri Lankan Singlish using English letters ONLY. NEVER output a single Sinhala Unicode letter when the user writes in Singlish.\n"
+        "- Only use Sinhala Unicode if the user's message contains Sinhala Unicode characters.\n"
+        "- Keep replies ultra-short (1-2 lines), cool, natural, and direct. Never use weird translated words, 'set wemu', or 'ikmanata'.\n"
+        "- NEVER write bank account numbers or URLs/links inside your text reply.\n\n"
+        "STRICT ACTION & MEMORY RULES:\n"
+        "- Inspect CONVERSATION TIMELINE and LIVE STATE carefully before setting any action flag.\n"
+        "- bank_already_sent=" + str(bank_already_sent) + ":\n"
+        "  - If bank_already_sent=True: DO NOT set send_bank=true for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other bank questions ('wena bank nadda'). Set send_bank=true ONLY if the user explicitly asks to see the account number/details again.\n"
+        "  - If bank_already_sent=False: Set send_bank=true ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer.\n"
+        "- send_star_link=true IF the user asks about Telegram Stars payment ('star payment', 'stars walin puluwanda/barida'). Never set send_bank=true when send_star_link=true.\n"
+        "- If link_already_sent=True or is_vip=True: NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to join using the VIP invite link already sent above.\n"
+        "- If user says closing words ('hari', 'ahh hari', 'ok', 'thanks'), close in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all action flags false.\n"
         "- send_samples=true IF user asks what content is inside or asks for samples/previews.\n"
         "- send_proofs=true IF user asks for payment proofs.\n"
-        "- send_vip_link=true IF user already paid / has an active link and asks for the VIP link again or says link isn't working.\n\n"
+        "- send_vip_link=true IF user already paid / has an active link and asks for the VIP link again.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
-        f"CURRENT STATE: auto_send_enabled={auto_send_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}, recent_bank_sent={recent_bank_sent}\n"
-        f"CONVERSATION SUMMARY:\n{history_summary}\n\n"
-        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
+        f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_already_sent={bank_already_sent}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
+        f"REAL-TIME CONVERSATION TIMELINE:\n{history_summary}\n\n"
+        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
     )
 
-    raw_history = list(user_doc.get("chat_history", [])[-10:])
+    raw_history = list(user_doc.get("chat_history", [])[-25:])
     if not raw_history or raw_history[-1].get("role") != "user" or raw_history[-1].get("text") != user_message:
         raw_history.append({"role": "user", "text": user_message})
 
@@ -886,8 +956,8 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         for model_name in models:
             url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
             gen_config = {
-                "temperature": 0.45,
-                "maxOutputTokens": 200
+                "temperature": 0.4,
+                "maxOutputTokens": 220
             }
             if not model_name.startswith("gemma"):
                 gen_config["responseMimeType"] = "application/json"
@@ -923,6 +993,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                     return {
                         "reply": str(parsed.get("reply", "")).strip(),
                         "send_bank": bool(parsed.get("send_bank", False)),
+                        "send_star_link": bool(parsed.get("send_star_link", False)),
                         "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
                         "send_samples": bool(parsed.get("send_samples", False)),
                         "send_proofs": bool(parsed.get("send_proofs", False)),
@@ -1014,6 +1085,7 @@ async def vip_member_action(event):
                 },
                 upsert=True
             )
+            await append_chat_history(user_id, "model", "(User successfully joined the VIP Channel)")
             logger.info(f"User {user_id} joined VIP Channel -> is_vip=True & cleared active link.")
         elif event.user_left or event.user_kicked:
             await users_col.update_one(
@@ -1052,13 +1124,16 @@ async def initial_vip_sync():
 
 
 # ---------------- 3. ADMIN COMMANDS & PANEL MEDIA COLLECTOR ----------------
-async def finalize_media_collection(mode: str):
-    global admin_input_mode, media_collect_list, media_collect_task
-    await asyncio.sleep(2.5)
+async def save_collected_media(mode: str, status_msg=None):
+    global admin_input_mode, media_collect_list
     admin_input_mode = None
-    media_collect_task = None
 
     if not media_collect_list:
+        msg = "⚠️ No media received. Cancelled."
+        if status_msg:
+            await status_msg.edit(msg)
+        else:
+            await bot.send_message(ADMIN_ID, msg)
         return
 
     media_collect_list.sort(key=lambda m: m.id)
@@ -1068,21 +1143,23 @@ async def finalize_media_collection(mode: str):
 
     if mode == "proofs":
         await set_setting("proof_msg_ids", msg_ids)
-        await bot.send_message(ADMIN_ID, f"✅ Payment proof images saved! ({len(msg_ids)})")
-    elif mode == "samples":
+        done_txt = f"✅ Payment proof media saved! ({len(msg_ids)} items)"
+    else:
         await set_setting("sample_msg_ids", msg_ids)
-        await bot.send_message(ADMIN_ID, f"✅ Sample media saved! ({len(msg_ids)})")
+        done_txt = f"✅ Sample photos/videos saved! ({len(msg_ids)} items)"
+
+    if status_msg:
+        await status_msg.edit(done_txt)
+    else:
+        await bot.send_message(ADMIN_ID, done_txt)
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/cancel$"))
 async def cmd_cancel(event):
-    global admin_input_mode, media_collect_list, media_collect_task
+    global admin_input_mode, media_collect_list
     if admin_input_mode:
         admin_input_mode = None
         media_collect_list = []
-        if media_collect_task:
-            media_collect_task.cancel()
-            media_collect_task = None
         await event.reply("✅ Cancelled active input mode.")
     else:
         await event.reply("ℹ️ Nothing active to cancel.")
@@ -1120,26 +1197,26 @@ async def cmd_setbank(event):
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setproofs$"))
 async def cmd_setproofs(event):
-    global admin_input_mode, media_collect_list, media_collect_task
-    if media_collect_task:
-        media_collect_task.cancel()
-        media_collect_task = None
-
+    global admin_input_mode, media_collect_list
     media_collect_list = []
     admin_input_mode = "proofs"
-    await event.reply("📸 Send up to 10 payment proof photos now (or `/cancel` to abort).")
+    await event.reply(
+        "📸 Send up to 10 **Payment Proof** photos/videos now, then tap **✅ Done**.",
+        buttons=MEDIA_COLLECT_BUTTONS,
+        parse_mode="md"
+    )
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setsamples$"))
 async def cmd_setsamples(event):
-    global admin_input_mode, media_collect_list, media_collect_task
-    if media_collect_task:
-        media_collect_task.cancel()
-        media_collect_task = None
-
+    global admin_input_mode, media_collect_list
     media_collect_list = []
     admin_input_mode = "samples"
-    await event.reply("🖼 Send up to 10 sample photos/videos now (or `/cancel` to abort).")
+    await event.reply(
+        "🖼 Send up to 10 **Sample** photos & videos now, then tap **✅ Done**.",
+        buttons=MEDIA_COLLECT_BUTTONS,
+        parse_mode="md"
+    )
 
 
 @bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendbank$"))
@@ -1448,7 +1525,7 @@ async def start_command_check(event):
 
 @bot.on(events.CallbackQuery)
 async def callback_handler(event):
-    global admin_input_mode, media_collect_list, media_collect_task
+    global admin_input_mode, media_collect_list
     data = event.data.decode("utf-8")
     user_id = event.sender_id
     sender = await event.get_sender()
@@ -1481,10 +1558,10 @@ async def callback_handler(event):
             ids_part = data.replace("req_pay_proofs_", "", 1)
             await delete_proof_album_ids(user_id, ids_part)
 
-        auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
+        auto_pilot_on = await is_auto_pilot_enabled()
         user_link = format_user_link(sender)
 
-        if auto_send_on:
+        if auto_pilot_on:
             await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
 
             await users_col.update_one(
@@ -1526,14 +1603,21 @@ async def callback_handler(event):
                 "created_at": datetime.now(timezone.utc)
             })
 
+    # ---- ADMIN CANCEL & DONE MEDIA BUTTONS ----
+    elif user_id == ADMIN_ID and data == "admin_cancel_input":
+        admin_input_mode = None
+        media_collect_list = []
+        await event.edit("✅ Cancelled active input.")
+
+    elif user_id == ADMIN_ID and data == "admin_done_media":
+        mode = admin_input_mode or "samples"
+        await save_collected_media(mode, status_msg=event)
+
     # ---- ADMIN CONTROL PANEL BUTTONS ----
-    elif user_id == ADMIN_ID and data in ("toggle_ai", "toggle_autosend", "toggle_reminder", "refresh_panel"):
-        if data == "toggle_ai":
-            curr = await get_setting("ai_enabled", is_sl_night_window())
-            await set_setting("ai_enabled", not curr)
-        elif data == "toggle_autosend":
-            curr = await get_setting("auto_send_enabled", is_sl_night_window())
-            await set_setting("auto_send_enabled", not curr)
+    elif user_id == ADMIN_ID and data in ("toggle_autopilot", "toggle_reminder", "refresh_panel"):
+        if data == "toggle_autopilot":
+            curr = await is_auto_pilot_enabled()
+            await set_setting("auto_pilot", not curr)
         elif data == "toggle_reminder":
             curr = await get_setting("reminder_enabled", True)
             await set_setting("reminder_enabled", not curr)
@@ -1551,7 +1635,8 @@ async def callback_handler(event):
         await event.answer()
         await bot.send_message(
             ADMIN_ID,
-            f"💎 **Current VIP Details:**\n{curr}\n\n✏️ Send the new **VIP Details** text now (or `/cancel`).",
+            f"💎 **Current VIP Details:**\n{curr}\n\n✏️ Send the new **VIP Details** text now:",
+            buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
         )
 
@@ -1561,7 +1646,8 @@ async def callback_handler(event):
         await event.answer()
         await bot.send_message(
             ADMIN_ID,
-            f"🏦 **Current Bank Details:**\n{curr}\n\n✏️ Send the new **Bank Details** text now (or `/cancel`).",
+            f"🏦 **Current Bank Details:**\n{curr}\n\n✏️ Send the new **Bank Details** text now:",
+            buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
         )
 
@@ -1571,32 +1657,42 @@ async def callback_handler(event):
         await event.answer()
         await bot.send_message(
             ADMIN_ID,
-            f"🧠 **Current AI Rules:**\n{curr}\n\n✏️ Send new **AI Rules / Channel Info** now (or `/cancel`).",
+            f"🧠 **Current AI Rules:**\n{curr}\n\n✏️ Send new **AI Rules / Channel Info** now:",
+            buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
         )
 
     elif user_id == ADMIN_ID and data == "panel_update_proofs":
-        if media_collect_task:
-            media_collect_task.cancel()
-            media_collect_task = None
         media_collect_list = []
         admin_input_mode = "proofs"
         await event.answer()
-        await bot.send_message(ADMIN_ID, "📸 Send up to 10 **Payment Proof** photos now (or `/cancel`).")
+        await bot.send_message(
+            ADMIN_ID,
+            "📸 Send up to 10 **Payment Proof** photos/videos now, then tap **✅ Done**:",
+            buttons=MEDIA_COLLECT_BUTTONS,
+            parse_mode="md"
+        )
 
     elif user_id == ADMIN_ID and data == "panel_update_samples":
-        if media_collect_task:
-            media_collect_task.cancel()
-            media_collect_task = None
         media_collect_list = []
         admin_input_mode = "samples"
         await event.answer()
-        await bot.send_message(ADMIN_ID, "🖼 Send up to 10 **Sample** photos/videos now (or `/cancel`).")
+        await bot.send_message(
+            ADMIN_ID,
+            "🖼 Send up to 10 **Sample** photos & videos now (as an album or one-by-one), then tap **✅ Done**:",
+            buttons=MEDIA_COLLECT_BUTTONS,
+            parse_mode="md"
+        )
 
     elif user_id == ADMIN_ID and data == "panel_broadcast":
         admin_input_mode = "broadcast"
         await event.answer()
-        await bot.send_message(ADMIN_ID, "📢 Send the **Broadcast** text or photo/video now (or `/cancel`).")
+        await bot.send_message(
+            ADMIN_ID,
+            "📢 Send the **Broadcast** text or photo/video now:",
+            buttons=CANCEL_INPUT_BUTTONS,
+            parse_mode="md"
+        )
 
     # ---- ADMIN APPROVAL BUTTONS ----
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
@@ -1660,20 +1756,23 @@ async def process_admin_album(key):
                 {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
                 upsert=True
             )
+            await append_chat_history(target_uid, "model", "(Admin manually sent media album)")
     except Exception as e:
         await bot.send_message(ADMIN_ID, f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
 async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=None, reply_event=None):
     user_link = format_user_link(sender)
-    auto_send_on = await get_setting("auto_send_enabled", is_sl_night_window())
+    auto_pilot_on = await is_auto_pilot_enabled()
+    await append_chat_history(user_id, "user", "(Uploaded Payment Slip Photo/PDF)")
 
-    if auto_send_on:
+    if auto_pilot_on:
         if slip_msg and slip_msg.photo:
             await send_typing_safely(user_id)
             is_valid_slip = await verify_payment_slip_image(slip_msg)
             if not is_valid_slip:
                 await bot.send_message(user_id, SOFT_REVIEW_SLIP_REPLY, parse_mode="md")
+                await append_chat_history(user_id, "model", SOFT_REVIEW_SLIP_REPLY)
                 review_card = (
                     f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
                     f"└ ❓ AI wasn't 100% sure — check photo above"
@@ -1762,6 +1861,7 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
                 await reply_event.respond(SLIP_RECEIVED_AUTO_REPLY, parse_mode="md")
             else:
                 await bot.send_message(user_id, SLIP_RECEIVED_AUTO_REPLY, parse_mode="md")
+            await append_chat_history(user_id, "model", SLIP_RECEIVED_AUTO_REPLY)
             await users_col.update_one(
                 {"_id": user_id},
                 {"$set": {"slip_confirmed": True}},
@@ -1840,9 +1940,8 @@ async def process_user_album(key):
 
 async def process_merged_ai_messages(user_id: int):
     """
-    Waits 3 seconds to merge rapid messages, locks during generation so new messages
-    never cancel an in-flight reply, inspects chat history before sending bank details,
-    and sends Bank Details cleanly whenever requested or confirmed.
+    Waits 3 seconds to merge rapid messages, locks during generation, syncs real-time
+    conversation state, enforces duplicate bank locks, and triggers hardcoded Star/VIP/Bank actions.
     """
     try:
         await asyncio.sleep(3.0)
@@ -1875,8 +1974,7 @@ async def process_merged_ai_messages(user_id: int):
             await send_typing_safely(user_id)
             ai_result = await generate_gemini_reply(combined_text, user_doc)
 
-            default_state = is_sl_night_window()
-            auto_send_on = await get_setting("auto_send_enabled", default_state)
+            auto_pilot_on = await is_auto_pilot_enabled()
             awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
             link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
             is_vip = bool(user_doc.get("is_vip", False))
@@ -1886,8 +1984,9 @@ async def process_merged_ai_messages(user_id: int):
             if not ai_result or not ai_result.get("reply"):
                 if is_vip or link_already_sent:
                     ai_result = {
-                        "reply": "Uda ewala thiyena link eken VIP channel ekata join wenna bro.",
+                        "reply": "Uda ewala thiyena link eken VIP channel ekata join wenna mchn.",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
@@ -1895,17 +1994,29 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 elif closing_chat:
                     ai_result = {
-                        "reply": "Ela bro, mona hari one unoth msg ekak danna!",
+                        "reply": "Ela mchn.",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
                         "send_vip_link": False
                     }
-                elif auto_send_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent):
+                elif "star" in low_user:
                     ai_result = {
-                        "reply": "Ela bro! Bank details damma, payment eka karala slip eka ewanna.",
+                        "reply": "Ow mchn, Stars walin pay karanna puluwan.",
+                        "send_bank": False,
+                        "send_star_link": True,
+                        "ask_buy_confirm": False,
+                        "send_samples": False,
+                        "send_proofs": False,
+                        "send_vip_link": False
+                    }
+                elif auto_pilot_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent):
+                    ai_result = {
+                        "reply": "Ela mchn, menna account details tika, payment eka karala slip eka ewanna.",
                         "send_bank": True,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
@@ -1913,8 +2024,9 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 elif any(w in low_user for w in ("sample", "smpl", "mnwd tiyenne", "monawada thiyenne")):
                     ai_result = {
-                        "reply": "Aniwa bro, sample tika me danawa balanna!",
+                        "reply": "Ela mchn, sample tika me danawa balanna.",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": True,
                         "send_proofs": False,
@@ -1922,8 +2034,9 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 elif "proof" in low_user:
                     ai_result = {
-                        "reply": "Aniwa bro, payment proofs tika me danawa!",
+                        "reply": "Ela mchn, payment proofs tika me danawa.",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": True,
@@ -1931,8 +2044,9 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 elif any(w in low_user for w in ("join", "ganna", "buy", "vip")):
                     ai_result = {
-                        "reply": "Ela bro! VIP Rs. 500yi, dan payment eka karanawada?",
+                        "reply": "Ela mchn, VIP Rs. 500yi, dan payment eka karanawada?",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": True,
                         "send_samples": False,
                         "send_proofs": False,
@@ -1940,8 +2054,9 @@ async def process_merged_ai_messages(user_id: int):
                     }
                 else:
                     ai_result = {
-                        "reply": "Ow bro kiyanna, VIP gana monawa hari danaganna oneda?",
+                        "reply": "Ow mchn kiyanna, VIP details oneda?",
                         "send_bank": False,
+                        "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
@@ -1956,11 +2071,15 @@ async def process_merged_ai_messages(user_id: int):
                 wants_bank = ai_result.get("send_bank", False)
                 ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
 
+            wants_star_link = ai_result.get("send_star_link", False) or ("star" in low_user and any(k in low_user for k in ("pay", "payment", "barida", "puluwanda", "link", "kohomada")))
+            if wants_star_link:
+                wants_bank = False
+
             wants_samples = ai_result.get("send_samples", False)
             wants_proofs = ai_result.get("send_proofs", False)
             wants_vip_link = ai_result.get("send_vip_link", False)
 
-            delay_sec = min(3.2, max(1.5, len(reply_text) * 0.04))
+            delay_sec = min(3.0, max(1.3, len(reply_text) * 0.04))
             await asyncio.sleep(delay_sec)
 
             await bot.send_message(user_id, reply_text, parse_mode="md")
@@ -1979,7 +2098,12 @@ async def process_merged_ai_messages(user_id: int):
                         upsert=True
                     )
 
-            # 1. Samples Auto-Send (once per 15 minutes)
+            # 1. Hardcoded Telegram Stars Payment Link Action
+            if auto_pilot_on and not link_already_sent and not is_vip and wants_star_link:
+                await send_star_payment_link_to_user(user_id)
+                actions_taken.append("⭐ Star Payment Link")
+
+            # 2. Samples Multi-Media Album Auto-Send (once per 15 minutes)
             ai_promised_samples = (
                 "sample" in low_reply
                 or "sample" in low_user
@@ -2001,7 +2125,7 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("🖼 Samples")
 
-            # 2. Payment Proofs Auto-Send (once per 15 minutes)
+            # 3. Payment Proofs Auto-Send (once per 15 minutes)
             ai_promised_proofs = "proof" in low_reply or "proof" in low_user
             if wants_proofs or ai_promised_proofs:
                 last_proofs = user_doc.get("last_proofs_sent")
@@ -2017,15 +2141,16 @@ async def process_merged_ai_messages(user_id: int):
                         )
                         actions_taken.append("✅ Proofs")
 
-            # 3. History-Aware Bank Details Send: sends account details cleanly whenever requested/confirmed
-            explicit_bank_trigger = is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
-            if auto_send_on and not link_already_sent and not is_vip and (wants_bank or explicit_bank_trigger):
-                sent_now = await send_bank_details_to_user(user_id, force_resend=explicit_bank_trigger)
+            # 4. Strict Bank Details Send (Locked against duplicates unless explicitly re-requested)
+            explicit_re_req = is_explicit_bank_re_request(combined_text)
+            explicit_first_trigger = is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
+            if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link and (wants_bank or explicit_first_trigger):
+                sent_now = await send_bank_details_to_user(user_id, force_resend=explicit_re_req)
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
-            # 4. Re-send existing unused VIP link or block if already VIP
-            if auto_send_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
+            # 5. Re-send existing unused VIP link or block if already VIP
+            if auto_pilot_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
                 if await is_user_currently_vip(user_id):
                     await bot.send_message(user_id, ALREADY_VIP_REPLY, parse_mode="md")
                     actions_taken.append("👑 Already VIP Info")
@@ -2072,7 +2197,7 @@ async def process_merged_ai_messages(user_id: int):
 
 @bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
 async def private_message_router(event):
-    global admin_input_mode, media_collect_list, media_collect_task
+    global admin_input_mode, media_collect_list
     sender = await event.get_sender()
     if not sender:
         return
@@ -2088,11 +2213,21 @@ async def private_message_router(event):
             if mode in ("proofs", "samples"):
                 if has_real_media(event):
                     media_collect_list.append(event.message)
-                    if media_collect_task:
-                        media_collect_task.cancel()
-                    media_collect_task = asyncio.create_task(finalize_media_collection(mode))
+                    count = len(media_collect_list)
+                    if count >= 10:
+                        await save_collected_media(mode)
+                    elif count == 1 or not event.message.grouped_id:
+                        await event.reply(
+                            f"📥 Added ({count}/10). Send more or tap **✅ Done** when finished:",
+                            buttons=MEDIA_COLLECT_BUTTONS,
+                            parse_mode="md"
+                        )
                 else:
-                    await event.reply("⚠️ Please send photo/video media (or `/cancel`).")
+                    await event.reply(
+                        "⚠️ Please send photo/video media, or tap **❌ Cancel**:",
+                        buttons=CANCEL_INPUT_BUTTONS,
+                        parse_mode="md"
+                    )
                 return
 
             if mode == "vip":
@@ -2101,7 +2236,7 @@ async def private_message_router(event):
                     admin_input_mode = None
                     await event.reply("✅ VIP Details updated!")
                 else:
-                    await event.reply("⚠️ Please send text for VIP Details (or `/cancel`).")
+                    await event.reply("⚠️ Please send text for VIP Details:", buttons=CANCEL_INPUT_BUTTONS)
                 return
 
             if mode == "bank":
@@ -2110,7 +2245,7 @@ async def private_message_router(event):
                     admin_input_mode = None
                     await event.reply("✅ Bank Details updated!")
                 else:
-                    await event.reply("⚠️ Please send text for Bank Details (or `/cancel`).")
+                    await event.reply("⚠️ Please send text for Bank Details:", buttons=CANCEL_INPUT_BUTTONS)
                 return
 
             if mode == "rules":
@@ -2119,14 +2254,14 @@ async def private_message_router(event):
                     admin_input_mode = None
                     await event.reply("✅ AI Rules updated!")
                 else:
-                    await event.reply("⚠️ Please send text for AI Rules (or `/cancel`).")
+                    await event.reply("⚠️ Please send text for AI Rules:", buttons=CANCEL_INPUT_BUTTONS)
                 return
 
             if mode == "broadcast":
                 media = event.media if has_real_media(event) else None
                 b_text = event.text.strip() if event.text else ""
                 if not b_text and not media:
-                    await event.reply("⚠️ Please send text or media to broadcast (or `/cancel`).")
+                    await event.reply("⚠️ Please send text or media to broadcast:", buttons=CANCEL_INPUT_BUTTONS)
                     return
                 admin_input_mode = None
                 status_msg = await event.reply("⏳ Sending broadcast to active users...")
@@ -2168,6 +2303,7 @@ async def private_message_router(event):
                                 caption=event.text or "",
                                 parse_mode="md"
                             )
+                            await append_chat_history(target_uid, "model", f"(Admin manually sent media: {event.text or 'photo/video'})")
                         elif event.text:
                             await bot.send_message(
                                 target_uid,
@@ -2257,15 +2393,14 @@ async def private_message_router(event):
         return
 
     now = datetime.now(timezone.utc)
-    default_state = is_sl_night_window()
-    ai_on = await get_setting("ai_enabled", default_state)
+    auto_pilot_on = await is_auto_pilot_enabled()
     last_admin_reply = user_doc.get("last_admin_reply")
     if last_admin_reply and last_admin_reply.tzinfo is None:
         last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
 
     admin_active_recently = bool(last_admin_reply and (now - last_admin_reply) < timedelta(minutes=15))
 
-    if ai_on and GEMINI_API_KEY and event.text and not admin_active_recently:
+    if auto_pilot_on and GEMINI_API_KEY and event.text and not admin_active_recently:
         ai_msg_buffer.setdefault(user_id, []).append({
             "text": event.text.strip(),
             "fwd_id": fwd_admin_id,
@@ -2290,38 +2425,7 @@ async def private_message_router(event):
         )
 
 
-# ---------------- 6. BACKGROUND WORKERS (SL SCHEDULE, SILENT DELETE & 24H REMINDER) ----------------
-async def sl_schedule_worker():
-    """Auto-switches AI Reply & Auto Send ON at 8:00 PM SL Time and OFF at 6:00 AM SL Time."""
-    while True:
-        try:
-            sl_now = get_sl_now()
-            current_period = get_current_schedule_period(sl_now)
-            last_period = await get_setting("last_schedule_period", None)
-
-            if last_period != current_period:
-                night_active = is_sl_night_window(sl_now)
-                await set_setting("ai_enabled", night_active)
-                await set_setting("auto_send_enabled", night_active)
-                await set_setting("last_schedule_period", current_period)
-
-                status_txt = "🟢 **ON** (Night Auto-Mode: 8:00 PM – 6:00 AM)" if night_active else "🔴 **OFF** (Day Manual-Mode: 6:00 AM – 8:00 PM)"
-                try:
-                    await bot.send_message(
-                        ADMIN_ID,
-                        f"🕒 **Schedule Update** • {sl_now.strftime('%I:%M %p')} SL\n"
-                        f"└ 🤖 AI Reply & ⚡ Auto Send: {status_txt}",
-                        parse_mode="md"
-                    )
-                except Exception:
-                    pass
-                logger.info(f"Schedule transitioned to {current_period}: AI & Auto-Send = {night_active}")
-        except Exception as e:
-            logger.error(f"SL schedule worker error: {e}")
-
-        await asyncio.sleep(30)
-
-
+# ---------------- 6. BACKGROUND WORKERS (SILENT DELETE & 24H REMINDER) ----------------
 async def auto_delete_worker():
     while True:
         try:
@@ -2420,10 +2524,8 @@ async def main():
     logger.info("Bot connected to Telegram!")
 
     await setup_indexes()
-    await sync_schedule_on_startup()
     await setup_bot_commands()
     await initial_vip_sync()
-    asyncio.create_task(sl_schedule_worker())
     asyncio.create_task(auto_delete_worker())
     asyncio.create_task(payment_reminder_worker())
 
