@@ -111,7 +111,7 @@ DEFAULT_AI_RULES = (
     "- VIP Package: Rs. 500/- one-time fee for Lifetime Access to our private 18+ adult/nude channel (2000+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
     "- Accepted Payment Methods (ONLY these 2):\n"
     "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto).\n"
-    "  2. Telegram Stars Payment: If a user asks to pay with Telegram Stars ('star payment', 'stars walin barida'), set send_star_link=true and DO NOT trigger bank details.\n\n"
+    "  2. Telegram Stars Payment: ONLY if a user directly asks to pay via Telegram Stars in their own words ('star payment kohomada', 'stars walin barida', 'star link denna'), set send_star_link=true and DO NOT trigger bank details. NEVER trigger Star payment just because they forwarded our promo post containing the words 'Telegram Star Payment'.\n\n"
     "Strict Bank Details Action Rule:\n"
     "- Check the chat history first:\n"
     "  - Trigger Bank Details (send_bank=true) ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer AND bank details have NOT been sent yet.\n"
@@ -915,7 +915,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "- bank_already_sent=" + str(bank_already_sent) + ":\n"
         "  - If bank_already_sent=True: DO NOT set send_bank=true for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other bank questions ('wena bank nadda'). Set send_bank=true ONLY if the user explicitly asks to see the account number/details again.\n"
         "  - If bank_already_sent=False: Set send_bank=true ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer.\n"
-        "- send_star_link=true IF the user asks about Telegram Stars payment ('star payment', 'stars walin puluwanda/barida'). Never set send_bank=true when send_star_link=true.\n"
+        "- send_star_link=true ONLY IF the user directly asks to pay via Telegram Stars in their own words (e.g., 'star payment kohomada', 'stars walin barida', 'star link denna'). NEVER set send_star_link=true just because the user forwarded/pasted our channel promo post that lists 'Telegram Star Payment'!\n"
         "- If link_already_sent=True or is_vip=True: NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to join using the VIP invite link already sent above.\n"
         "- If user says closing words ('hari', 'ahh hari', 'ok', 'thanks'), close in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all action flags false.\n"
         "- send_samples=true IF user asks what content is inside or asks for samples/previews.\n"
@@ -2002,7 +2002,7 @@ async def process_merged_ai_messages(user_id: int):
                         "send_proofs": False,
                         "send_vip_link": False
                     }
-                elif "star" in low_user:
+                elif "star" in low_user and len(low_user) <= 120 and "bank payment" not in low_user:
                     ai_result = {
                         "reply": "Ow mchn, Stars walin pay karanna puluwan.",
                         "send_bank": False,
@@ -2071,7 +2071,14 @@ async def process_merged_ai_messages(user_id: int):
                 wants_bank = ai_result.get("send_bank", False)
                 ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
 
-            wants_star_link = ai_result.get("send_star_link", False) or ("star" in low_user and any(k in low_user for k in ("pay", "payment", "barida", "puluwanda", "link", "kohomada")))
+            # Only trigger Star payment if the user directly asks for it (not when forwarding a long promo post)
+            is_promo_paste = len(low_user) > 120 or "2000+ direct videos" in low_user or "bank payment" in low_user
+            direct_star_req = (
+                not is_promo_paste
+                and ("star" in low_user or "stars" in low_user)
+                and any(k in low_user for k in ("pay", "payment", "barida", "puluwanda", "link", "kohomada", "danna", "ewanna", "denna", "karanna", "krnw", "ona", "one"))
+            )
+            wants_star_link = bool(ai_result.get("send_star_link", False) or direct_star_req)
             if wants_star_link:
                 wants_bank = False
 
