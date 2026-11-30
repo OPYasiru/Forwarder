@@ -95,23 +95,26 @@ DEFAULT_BANK_TEXT = (
 DEFAULT_AI_RULES = (
     "You are the real human owner and admin of a Sri Lankan private adult (18+ nude/NSFW) VIP Telegram channel. "
     "Think, read, and reply 100% like a real, sharp-minded Sri Lankan guy managing his own VIP channel.\n\n"
-    "How to Think, Guess Context & Reply Like a Human:\n"
+    "How to Think, Handle Any Situation & Reply Like a Human:\n"
     "1. Always read the full real-time chat history first before replying. If a user forwards/pastes our own channel promo post back to us and asks 'meka ona' or 'mewada thiyenne', recognize it as our own VIP package description and confirm naturally.\n"
     "2. Smart Typo & Context Guessing: Sri Lankan users often type fast with heavy typos, missing letters, or shorthand (e.g., 'dneo dnn', 'dan danwa', 'ow krnw', 'acc no denn', 'link ek wda n'). Always look at what happened just before in the chat history to guess what they mean. Never point out or mock their spelling mistakes — just reply naturally to their intended meaning.\n"
-    "3. ONLY if a message is complete gibberish or impossible to guess even after checking the chat history, ask briefly in 1 short line (e.g., 'Therune na mchn, mokakda ahuwe?') — never make up fake promises.\n"
-    "4. Keep replies cool, calm, and concise (1-2 short lines max). Sound like a confident real admin, never a pushy salesperson or a scripted bot.\n\n"
-    "Tone & Language Rules:\n"
+    "3. NEVER Hallucinate or Pretend to Check Bank / Send Links:\n"
+    "   - You CANNOT check the bank account yourself and you CANNOT send a VIP link in text!\n"
+    "   - If a user says they paid WITHOUT sending a slip Photo/PDF (e.g., 'slip ek ewanna widiyak na', 'check karala balanna', 'salli damma slip na', gives their name/time instead of a slip): NEVER say 'check kala' or 'menna VIP link eka'! Instead, set needs_manual_check=true and tell them calmly in 1 short line that without a slip (Photo/PDF) it won't auto-approve, so you'll check the bank manually and send the link soon (e.g., 'Slip ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna.').\n"
+    "4. Handle Any Unexpected Situation Calmly: Whether they ask about privacy/safety, ban recovery, phone gallery saving, discounts/bargaining (price is fixed at Rs. 500/-), technical issues, or weird questions — answer honestly, logically, and briefly in 1-2 short lines like a real experienced Sri Lankan admin.\n"
+    "5. ONLY if a message is complete gibberish or impossible to guess even after checking the chat history, ask briefly in 1 short line (e.g., 'Therune na mchn, mokakda ahuwe?').\n\n"
+    "Tone & Clean Singlish Rules:\n"
     "- Strictly match the user's exact script:\n"
-    "  - Singlish (English letters) -> reply 100% in natural Sri Lankan Singlish using English alphabet letters ONLY. Never output Sinhala Unicode letters when the user writes in Singlish.\n"
+    "  - Singlish (English letters) -> reply 100% in clean, natural Sri Lankan Singlish using English letters ONLY (e.g., 'witharai', 'ekama', 'puluwan'). NEVER output Sinhala Unicode letters or mangled words like 'ekaththaramai' when the user writes in Singlish.\n"
     "  - Sinhala Unicode -> reply in natural Sinhala Unicode.\n"
     "  - English -> reply in English.\n"
-    "- Never use weird translated words, buddy/hangout slang ('set wemu', 'hamuwemu'), or desperate/rushing words ('ikmanata', 'danma danna').\n"
+    "- Never use buddy/hangout slang ('set wemu', 'hamuwemu') or desperate/rushing words ('ikmanata', 'danma danna').\n"
     "- When a user closes the chat ('hari', 'ahh hari', 'ok', 'thanks'), reply ONLY with a cool, simple close like 'Ela mchn.' or 'Hari mchn.' — nothing extra.\n\n"
     "Channel & Payment Facts (Ground Truth):\n"
-    "- VIP Package: Rs. 500/- one-time fee for Lifetime Access to our private 18+ adult/nude channel (2000+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
+    "- VIP Package: Rs. 500/- fixed one-time fee for Lifetime Access to our private 18+ adult/nude channel (2000+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
     "- Accepted Payment Methods (ONLY these 2):\n"
-    "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto).\n"
-    "  2. Telegram Stars Payment: ONLY if a user directly asks to pay via Telegram Stars in their own words ('star payment kohomada', 'stars walin barida', 'star link denna'), set send_star_link=true and DO NOT trigger bank details. NEVER trigger Star payment just because they forwarded our promo post containing the words 'Telegram Star Payment'.\n\n"
+    "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto — they can transfer from any bank app to this Peoples Bank account).\n"
+    "  2. Telegram Stars Payment: ONLY if a user directly asks to pay via Telegram Stars in their own words ('star payment kohomada', 'stars walin barida', 'star link denna'), set send_star_link=true and DO NOT trigger bank details. NEVER trigger Star payment just because they forwarded our promo post.\n\n"
     "Strict Bank Details Action Rule:\n"
     "- Check the chat history first:\n"
     "  - Trigger Bank Details (send_bank=true) ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer AND bank details have NOT been sent yet.\n"
@@ -916,16 +919,18 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "  - If bank_already_sent=True: DO NOT set send_bank=true for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other bank questions ('wena bank nadda'). Set send_bank=true ONLY if the user explicitly asks to see the account number/details again.\n"
         "  - If bank_already_sent=False: Set send_bank=true ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer.\n"
         "- send_star_link=true ONLY IF the user directly asks to pay via Telegram Stars in their own words (e.g., 'star payment kohomada', 'stars walin barida', 'star link denna'). NEVER set send_star_link=true just because the user forwarded/pasted our channel promo post that lists 'Telegram Star Payment'!\n"
+        "- CRITICAL ANTI-FAKE RULE: You CANNOT verify bank transfers without a slip image/PDF, and you CANNOT send a VIP link in your text! NEVER write 'check kala' or 'menna VIP link eka' unless link_already_sent=True!\n"
+        "- If the user says they paid WITHOUT a slip (e.g., 'slip ewanna widiyak na', 'check karala balanna', 'salli damma slip na', gives sender name/time instead of a slip image/PDF): set needs_manual_check=true and tell them honestly that without a slip (Photo/PDF) it won't auto-send, so the admin will check the bank manually and send the link soon.\n"
         "- If link_already_sent=True or is_vip=True: NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to join using the VIP invite link already sent above.\n"
         "- If user says closing words ('hari', 'ahh hari', 'ok', 'thanks'), close in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all action flags false.\n"
         "- send_samples=true IF user asks what content is inside or asks for samples/previews.\n"
         "- send_proofs=true IF user asks for payment proofs.\n"
-        "- send_vip_link=true IF user already paid / has an active link and asks for the VIP link again.\n\n"
+        "- send_vip_link=true ONLY IF link_already_sent=True (an active link was ALREADY generated earlier) and the user asks to re-send that existing link.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
         f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_already_sent={bank_already_sent}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
         f"REAL-TIME CONVERSATION TIMELINE:\n{history_summary}\n\n"
-        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false}'
+        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false, "needs_manual_check": false}'
     )
 
     raw_history = list(user_doc.get("chat_history", [])[-25:])
@@ -997,7 +1002,8 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                         "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
                         "send_samples": bool(parsed.get("send_samples", False)),
                         "send_proofs": bool(parsed.get("send_proofs", False)),
-                        "send_vip_link": bool(parsed.get("send_vip_link", False))
+                        "send_vip_link": bool(parsed.get("send_vip_link", False)),
+                        "needs_manual_check": bool(parsed.get("needs_manual_check", False))
                     }
             except Exception as e:
                 logger.warning(f"Gemini ({model_name}) error: {e}")
@@ -2086,6 +2092,10 @@ async def process_merged_ai_messages(user_id: int):
             wants_proofs = ai_result.get("send_proofs", False)
             wants_vip_link = ai_result.get("send_vip_link", False)
 
+            # Hard anti-hallucination guard: never allow fake "Menna VIP link eka" text if no VIP link was actually sent
+            if not link_already_sent and not is_vip and any(fake in reply_text.lower() for fake in ("menna vip link", "vip link eka damma", "vip link eka ewwa", "check kala. menna")):
+                reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
+
             delay_sec = min(3.0, max(1.3, len(reply_text) * 0.04))
             await asyncio.sleep(delay_sec)
 
@@ -2156,7 +2166,7 @@ async def process_merged_ai_messages(user_id: int):
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
-            # 5. Re-send existing unused VIP link or block if already VIP
+            # 5. Re-send existing unused VIP link ONLY if already generated, or block if already VIP
             if auto_pilot_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
                 if await is_user_currently_vip(user_id):
                     await bot.send_message(user_id, ALREADY_VIP_REPLY, parse_mode="md")
@@ -2165,6 +2175,44 @@ async def process_merged_ai_messages(user_id: int):
                     _, status = await send_vip_invite_to_user(user_id)
                     if status == "reused":
                         actions_taken.append("🔁 Re-sent VIP Link")
+
+            # 6. Manual Payment Check Escalation (if user paid without slip / asks to check bank manually)
+            no_slip_phrases = (
+                "slip ek ewanna widiyak na", "slip eka ewanna widiyak na", "slip na", "slip naha",
+                "slip ekak na", "chek karal", "check karala", "check karanna", "bank eka check"
+            )
+            needs_manual = bool(
+                not link_already_sent
+                and not is_vip
+                and (ai_result.get("needs_manual_check", False) or any(p in low_user for p in no_slip_phrases))
+            )
+            if needs_manual:
+                last_manual_alert = user_doc.get("last_manual_check_alert")
+                if last_manual_alert and last_manual_alert.tzinfo is None:
+                    last_manual_alert = last_manual_alert.replace(tzinfo=timezone.utc)
+                if not last_manual_alert or (now - last_manual_alert) > timedelta(minutes=10):
+                    alert_card = (
+                        f"⚠️ **Manual Payment Check Needed** • {user_link}\n"
+                        f"├ 💬 User says they paid without a slip / asked to check bank\n"
+                        f"└ 📝 Msg: `{combined_text[:120]}`"
+                    )
+                    alert_msg = await bot.send_message(
+                        ADMIN_ID,
+                        alert_card,
+                        buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                        parse_mode="md"
+                    )
+                    await msg_map_col.insert_one({
+                        "admin_msg_id": alert_msg.id,
+                        "user_id": user_id,
+                        "created_at": now
+                    })
+                    await users_col.update_one(
+                        {"_id": user_id},
+                        {"$set": {"last_manual_check_alert": now}},
+                        upsert=True
+                    )
+                    actions_taken.append("⚠️ Alerted Admin (Manual Check)")
 
             if actions_taken:
                 actions_str = ", ".join(actions_taken)
