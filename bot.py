@@ -161,7 +161,7 @@ ALREADY_VIP_REPLY = "ඔයා දැනටමත් VIP Channel එකේ ඉ�
 LINK_ALREADY_SENT_REPLY = "Link eka kalin ewala thiyenne bro, uda thiyena link eken VIP channel ekata join wenna."
 
 VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
-PAYMENT_REMINDER_24H_TEXT = "Payment එක කරනවද.."
+PAYMENT_REMINDER_6H_TEXT = "Payment එක කරනවද.."
 
 # 12. Admin Notifications & Warnings
 ADMIN_BANK_SENT_TEXT = "✅ **Bank Details Sent** •"
@@ -363,13 +363,13 @@ async def build_control_panel():
         f"🚫 **Blocked Users:** {blocked_count}\n"
         f"🖼 **Saved Proofs:** {len(proof_ids)} | **Samples:** {len(sample_ids)}\n\n"
         f"• **Auto Pilot:** {pilot_badge}\n"
-        f"• **24h Reminder:** {rem_badge}"
+        f"• **6h Reminder:** {rem_badge}"
     )
 
     buttons = [
         [
             Button.inline(f"Auto Pilot: {pilot_badge}", b"toggle_autopilot"),
-            Button.inline(f"⏰ 24h Reminder: {rem_badge}", b"toggle_reminder")
+            Button.inline(f"⏰ 6h Reminder: {rem_badge}", b"toggle_reminder")
         ],
         [
             Button.inline("🧠 AI Rules", b"panel_ai_rules"),
@@ -399,7 +399,7 @@ async def schedule_delete(chat_id: int, message_ids: list, hours: int):
     })
 
 
-async def schedule_payment_reminder(user_id: int, hours: int = 24):
+async def schedule_payment_reminder(user_id: int, hours: int = 6):
     reminder_on = await get_setting("reminder_enabled", True)
     if not reminder_on:
         return
@@ -596,7 +596,7 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
     )
     # 1-hour auto-delete for bank details
     await schedule_delete(target_id, [sent_bank.id], hours=1)
-    await schedule_payment_reminder(target_id, hours=24)
+    await schedule_payment_reminder(target_id, hours=6)
     await users_col.update_one(
         {"_id": target_id},
         {"$set": {
@@ -2517,8 +2517,27 @@ async def payment_reminder_worker():
                         and not user_doc.get("is_blocked", False)
                     ):
                         try:
-                            await bot.send_message(user_id, PAYMENT_REMINDER_24H_TEXT, parse_mode="md")
-                            logger.info(f"Sent 24h payment reminder to {user_id}")
+                            await bot.send_message(user_id, PAYMENT_REMINDER_6H_TEXT, parse_mode="md")
+                            await append_chat_history(user_id, "model", PAYMENT_REMINDER_6H_TEXT)
+                            logger.info(f"Sent 6h payment reminder to {user_id}")
+
+                            try:
+                                target_entity = await bot.get_entity(user_id)
+                                target_link = format_user_link(target_entity)
+                            except Exception:
+                                safe_name = (user_doc.get("name") or "User").replace("[", "").replace("]", "")
+                                target_link = f"[{safe_name}](tg://user?id={user_id})"
+
+                            admin_rem_msg = await bot.send_message(
+                                ADMIN_ID,
+                                f"⏰ **6h Payment Reminder Sent** • {target_link}\n└ 💬 {PAYMENT_REMINDER_6H_TEXT}",
+                                parse_mode="md"
+                            )
+                            await msg_map_col.insert_one({
+                                "admin_msg_id": admin_rem_msg.id,
+                                "user_id": user_id,
+                                "created_at": now
+                            })
                         except Exception as e:
                             logger.warning(f"Reminder send failed for {user_id}: {e}")
                 await reminder_col.delete_one({"_id": user_id})
