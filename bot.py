@@ -1365,6 +1365,8 @@ async def db_channel_handler(event):
 async def vip_member_action(event):
     try:
         user_id = event.user_id
+        if not user_id and getattr(event, "user_ids", None):
+            user_id = event.user_ids[0]
         if not user_id or user_id == ADMIN_ID:
             return
 
@@ -1389,23 +1391,31 @@ async def vip_member_action(event):
             await append_chat_history(user_id, "model", "(User successfully joined the VIP Channel)")
             if ADMIN_GROUP_ID:
                 udoc = await users_col.find_one({"_id": user_id}, {"topic_id": 1, "name": 1}) or {}
-                if udoc.get("topic_id"):
+                tid = udoc.get("topic_id")
+                if tid:
                     try:
                         raw_nm = (udoc.get("name") or "User").lstrip("👤👑 ").strip() or "User"
                         edit_url = f"https://api.telegram.org/bot{BOT_TOKEN}/editForumTopic"
                         async with ClientSession() as session:
-                            await session.post(
+                            async with session.post(
                                 edit_url,
                                 json={
                                     "chat_id": ADMIN_GROUP_ID,
-                                    "message_thread_id": int(udoc["topic_id"]),
+                                    "message_thread_id": int(tid),
                                     "name": raw_nm[:120],
                                     "icon_custom_emoji_id": "5235579393115438657"
                                 },
                                 timeout=10
-                            )
-                    except Exception:
-                        pass
+                            ) as resp:
+                                res_json = await resp.json()
+                                if res_json.get("ok"):
+                                    logger.info(f"editForumTopic VIP icon (⭐) updated for user {user_id} in topic {tid}")
+                                else:
+                                    logger.error(f"editForumTopic failed for user {user_id} in topic {tid}: {res_json}")
+                    except Exception as e:
+                        logger.error(f"editForumTopic exception for user {user_id} in topic {tid}: {e}")
+                else:
+                    logger.warning(f"No topic_id found in DB for VIP user {user_id}; skipping editForumTopic.")
             logger.info(f"User {user_id} joined VIP Channel -> is_vip=True & cleared active link.")
         elif event.user_left or event.user_kicked:
             await users_col.update_one(
