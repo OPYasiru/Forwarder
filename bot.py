@@ -241,7 +241,11 @@ async def setup_indexes():
         await users_col.create_index([("started_bot", 1), ("is_vip", 1), ("is_blocked", 1)])
         await del_queue_col.create_index("delete_at")
         await reminder_col.create_index([("remind_at", 1), ("sent", 1)])
-        await topic_map_col.create_index("user_id", unique=True)
+        try:
+            await topic_map_col.drop_index("user_id_1")
+        except Exception:
+            pass
+        await topic_map_col.create_index("user_id")
 
         logger.info("MongoDB indexes configured successfully.")
     except Exception as e:
@@ -326,6 +330,7 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
                         logger.error(f"Bot API createForumTopic failed for {user_id}: {res_json}")
 
             if topic_id:
+                await topic_map_col.delete_many({"user_id": user_id})
                 await users_col.update_one(
                     {"_id": user_id},
                     {"$set": {"topic_id": topic_id, "name": raw_name}},
@@ -392,11 +397,10 @@ async def send_to_admin_inbox(
         )
     except Exception as e:
         err_str = str(e).upper()
-        if any(k in err_str for k in ("TOPIC", "THREAD", "REPLY_MESSAGE_ID", "MESSAGE_ID_INVALID")):
+        if any(k in err_str for k in ("TOPIC", "THREAD", "REPLY_MESSAGE_ID", "MESSAGE_ID_INVALID", "CLOSED", "DELETED")):
             logger.warning(f"Topic {topic_id} invalid/deleted for {user_id}, recreating...")
             await users_col.update_one({"_id": user_id}, {"$unset": {"topic_id": ""}})
-            if topic_id:
-                await topic_map_col.delete_one({"_id": topic_id})
+            await topic_map_col.delete_many({"user_id": user_id})
             new_tid = await get_or_create_user_topic(user_id)
             return await bot.send_message(
                 ADMIN_GROUP_ID,
@@ -463,10 +467,9 @@ async def forward_to_admin_inbox(user_id: int, messages, sender=None):
             break
         except Exception as e:
             err_str = str(e).upper()
-            if attempt == 0 and any(k in err_str for k in ("TOPIC", "THREAD", "TOP_MSG_ID")):
+            if attempt == 0 and any(k in err_str for k in ("TOPIC", "THREAD", "TOP_MSG_ID", "CLOSED", "DELETED")):
                 await users_col.update_one({"_id": user_id}, {"$unset": {"topic_id": ""}})
-                if topic_id:
-                    await topic_map_col.delete_one({"_id": topic_id})
+                await topic_map_col.delete_many({"user_id": user_id})
                 topic_id = await get_or_create_user_topic(user_id, user_entity=sender)
                 continue
             logger.warning(f"Forum ForwardMessagesRequest fallback for {user_id}: {e}")
@@ -2789,7 +2792,7 @@ async def setup_bot_commands():
             try:
                 grp_peer = await bot.get_input_entity(ADMIN_GROUP_ID)
                 await bot(functions.bots.SetBotCommandsRequest(
-                    scope=types.BotCommandScopeChatAdmins(peer=grp_peer),
+                    scope=types.BotCommandScopeChatMember(peer=grp_peer, user_id=admin_peer),
                     lang_code="",
                     commands=admin_cmds_list
                 ))
