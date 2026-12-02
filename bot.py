@@ -311,18 +311,19 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
         topic_title = f"{prefix}{raw_name}"[:120]
 
         try:
-            res = await bot(functions.channels.CreateForumTopicRequest(
-                channel=ADMIN_GROUP_ID,
-                title=topic_title
-            ))
             topic_id = None
-            for upd in getattr(res, "updates", []):
-                if isinstance(upd, (types.UpdateNewChannelMessage, types.UpdateNewMessage)):
-                    topic_id = upd.message.id
-                    break
-                if isinstance(upd, types.UpdateMessageID):
-                    topic_id = upd.id
-                    break
+            api_url = f"https://api.telegram.org/bot{BOT_TOKEN}/createForumTopic"
+            async with ClientSession() as session:
+                async with session.post(
+                    api_url,
+                    json={"chat_id": ADMIN_GROUP_ID, "name": topic_title},
+                    timeout=15
+                ) as resp:
+                    res_json = await resp.json()
+                    if res_json.get("ok") and res_json.get("result"):
+                        topic_id = res_json["result"].get("message_thread_id")
+                    else:
+                        logger.error(f"Bot API createForumTopic failed for {user_id}: {res_json}")
 
             if topic_id:
                 await users_col.update_one(
@@ -1376,11 +1377,17 @@ async def vip_member_action(event):
                 if udoc.get("topic_id"):
                     try:
                         raw_nm = udoc.get("name") or "User"
-                        await bot(functions.channels.EditForumTopicRequest(
-                            channel=ADMIN_GROUP_ID,
-                            topic_id=int(udoc["topic_id"]),
-                            title=f"👑 {raw_nm}"[:120]
-                        ))
+                        edit_url = f"https://api.telegram.org/bot{BOT_TOKEN}/editForumTopic"
+                        async with ClientSession() as session:
+                            await session.post(
+                                edit_url,
+                                json={
+                                    "chat_id": ADMIN_GROUP_ID,
+                                    "message_thread_id": int(udoc["topic_id"]),
+                                    "name": f"👑 {raw_nm}"[:120]
+                                },
+                                timeout=10
+                            )
                     except Exception:
                         pass
             logger.info(f"User {user_id} joined VIP Channel -> is_vip=True & cleared active link.")
