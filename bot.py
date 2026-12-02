@@ -444,6 +444,24 @@ async def forward_to_admin_inbox(user_id: int, messages, sender=None):
             return sent_list
 
     topic_id = await get_or_create_user_topic(user_id, user_entity=sender)
+    if topic_id:
+        try:
+            chk_url = f"https://api.telegram.org/bot{BOT_TOKEN}/reopenForumTopic"
+            async with ClientSession() as session:
+                async with session.post(
+                    chk_url,
+                    json={"chat_id": ADMIN_GROUP_ID, "message_thread_id": int(topic_id)},
+                    timeout=8
+                ) as chk_resp:
+                    chk_json = await chk_resp.json()
+                    err_desc = str(chk_json.get("description", "")).upper()
+                    if not chk_json.get("ok") and "NOT_MODIFIED" not in err_desc:
+                        logger.warning(f"Topic {topic_id} deleted/missing for {user_id} ({err_desc}), recreating...")
+                        await users_col.update_one({"_id": user_id}, {"$unset": {"topic_id": ""}})
+                        await topic_map_col.delete_many({"user_id": user_id})
+                        topic_id = await get_or_create_user_topic(user_id, user_entity=sender)
+        except Exception:
+            pass
     for attempt in range(2):
         try:
             res = await bot(functions.messages.ForwardMessagesRequest(
@@ -2790,12 +2808,27 @@ async def setup_bot_commands():
         ))
         if ADMIN_GROUP_ID:
             try:
-                grp_peer = await bot.get_input_entity(ADMIN_GROUP_ID)
-                await bot(functions.bots.SetBotCommandsRequest(
-                    scope=types.BotCommandScopeChatMember(peer=grp_peer, user_id=admin_peer),
-                    lang_code="",
-                    commands=admin_cmds_list
-                ))
+                bot_api_cmds = [
+                    {"command": c.command, "description": c.description}
+                    for c in admin_cmds_list
+                ]
+                set_cmd_url = f"https://api.telegram.org/bot{BOT_TOKEN}/setMyCommands"
+                async with ClientSession() as session:
+                    async with session.post(
+                        set_cmd_url,
+                        json={
+                            "commands": bot_api_cmds,
+                            "scope": {
+                                "type": "chat_member",
+                                "chat_id": ADMIN_GROUP_ID,
+                                "user_id": ADMIN_ID
+                            }
+                        },
+                        timeout=15
+                    ) as resp:
+                        cmd_res = await resp.json()
+                        if not cmd_res.get("ok"):
+                            logger.warning(f"Bot API setMyCommands group warning: {cmd_res}")
             except Exception as ge:
                 logger.warning(f"Group command menu warning: {ge}")
         logger.info("Bot command menus configured successfully.")
