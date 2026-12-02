@@ -2208,7 +2208,7 @@ async def process_merged_ai_messages(user_id: int):
     conversation state, enforces duplicate bank locks, and triggers hardcoded Star/VIP/Bank actions.
     """
     try:
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(2.0)
         if user_id in ai_in_flight:
             return
 
@@ -2354,7 +2354,7 @@ async def process_merged_ai_messages(user_id: int):
             if not link_already_sent and not is_vip and any(fake in reply_text.lower() for fake in ("menna vip link", "vip link eka damma", "vip link eka ewwa", "check kala. menna")):
                 reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
 
-            delay_sec = min(3.0, max(1.3, len(reply_text) * 0.04))
+            delay_sec = min(1.6, max(0.7, len(reply_text) * 0.025))
             await asyncio.sleep(delay_sec)
 
             await bot.send_message(user_id, reply_text, parse_mode="md")
