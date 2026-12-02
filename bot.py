@@ -30,6 +30,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
 DB_CHANNEL_ID = int(os.environ.get("DB_CHANNEL_ID", 0))
 VIP_CHANNEL_ID = int(os.environ.get("VIP_CHANNEL_ID", 0))
 ADMIN_ID = int(os.environ.get("ADMIN_ID", 0))
+ADMIN_GROUP_ID = int(os.environ.get("ADMIN_GROUP_ID", 0))
 MONGO_URI = os.environ.get("MONGO_URI", "")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 PORT = int(os.environ.get("PORT", 10000))
@@ -111,7 +112,7 @@ DEFAULT_AI_RULES = (
     "- Never use buddy/hangout slang ('set wemu', 'hamuwemu') or desperate/rushing words ('ikmanata', 'danma danna').\n"
     "- When a user closes the chat ('hari', 'ahh hari', 'ok', 'thanks'), reply ONLY with a cool, simple close like 'Ela mchn.' or 'Hari mchn.' — nothing extra.\n\n"
     "Channel & Payment Facts (Ground Truth):\n"
-    "- VIP Package: Rs. 500/- fixed one-time fee for Lifetime Access to our private 18+ adult/nude channel (2000+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
+    "- VIP Package: Rs. 500/- fixed one-time fee for Lifetime Access to our private 18+ adult/nude channel (2500+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
     "- Accepted Payment Methods (ONLY these 2):\n"
     "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto — they can transfer from any bank app to this Peoples Bank account).\n"
     "  2. Telegram Stars Payment: ONLY if a user directly asks to pay via Telegram Stars in their own words ('star payment kohomada', 'stars walin barida', 'star link denna'), set send_star_link=true and DO NOT trigger bank details. NEVER trigger Star payment just because they forwarded our promo post.\n\n"
@@ -170,8 +171,8 @@ ADMIN_VIP_SENT_TEXT = "✅ **VIP Invite Link Sent** •"
 ADMIN_USER_BLOCKED_TEXT = "🚫 **User Blocked:**"
 ADMIN_USER_UNBLOCKED_TEXT = "✅ **User Unblocked:**"
 
-ADMIN_NO_REPLY_WARNING = "⚠️ Message not sent! Please reply to a user's message to send."
-ADMIN_REPLY_CMD_WARNING = "⚠️ Please reply to a user's message first."
+ADMIN_NO_REPLY_WARNING = "⚠️ Message not sent! Open a user's Topic (or reply to a user's message) to send."
+ADMIN_REPLY_CMD_WARNING = "⚠️ Use this command inside a user's Topic or reply to a user's message."
 ADMIN_USER_NOT_FOUND = "⚠️ User not found. Reply directly to a user's message."
 ADMIN_DELIVERY_FAILED = "⚠️ Could not deliver message:"
 ADMIN_LINK_ERROR = "⚠️ Error creating VIP link:"
@@ -187,6 +188,7 @@ settings_col = db["settings"]
 msg_map_col = db["msg_map"]
 del_queue_col = db["delete_queue"]
 reminder_col = db["payment_reminders"]
+topic_map_col = db["topic_map"]
 
 MAIN_BUTTONS = [
     [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
@@ -220,6 +222,7 @@ ai_in_flight = set()
 
 admin_input_mode = None  # None | "vip" | "bank" | "rules" | "proofs" | "samples" | "broadcast"
 media_collect_list = []
+topic_creation_locks = {}
 
 spam_tracker = {}
 
@@ -238,10 +241,285 @@ async def setup_indexes():
         await users_col.create_index([("started_bot", 1), ("is_vip", 1), ("is_blocked", 1)])
         await del_queue_col.create_index("delete_at")
         await reminder_col.create_index([("remind_at", 1), ("sent", 1)])
+        await topic_map_col.create_index("user_id", unique=True)
 
         logger.info("MongoDB indexes configured successfully.")
     except Exception as e:
         logger.warning(f"Index setup warning: {e}")
+
+
+
+# ---------------- FORUM TOPIC ADMIN INBOX HELPERS ----------------
+def get_admin_inbox_chat_id() -> int:
+    """Returns ADMIN_GROUP_ID if configured, else falls back cleanly to ADMIN_ID DM."""
+    return ADMIN_GROUP_ID if ADMIN_GROUP_ID else ADMIN_ID
+
+
+def is_admin_authorized_chat(chat_id: int, sender_id: int) -> bool:
+    """Allows admin actions in ADMIN_ID DM or by ADMIN_ID inside ADMIN_GROUP_ID."""
+    if sender_id != ADMIN_ID:
+        return False
+    if chat_id == ADMIN_ID:
+        return True
+    if ADMIN_GROUP_ID and chat_id == ADMIN_GROUP_ID:
+        return True
+    return False
+
+
+def get_event_topic_id(event):
+    """Extracts forum topic_id (top_msg_id) from a Telethon event/message in a forum supergroup."""
+    msg = getattr(event, "message", event)
+    reply_to = getattr(msg, "reply_to", None)
+    if not reply_to:
+        return None
+    if getattr(reply_to, "forum_topic", False):
+        return getattr(reply_to, "reply_to_top_id", None) or getattr(reply_to, "reply_to_msg_id", None)
+    return getattr(reply_to, "reply_to_top_id", None)
+
+
+async def get_or_create_user_topic(user_id: int, user_entity=None):
+    """
+    Finds or creates a dedicated Forum Topic in ADMIN_GROUP_ID for `user_id`.
+    Returns None if ADMIN_GROUP_ID is not set.
+    """
+    if not ADMIN_GROUP_ID:
+        return None
+
+    lock = topic_creation_locks.setdefault(user_id, asyncio.Lock())
+    async with lock:
+        doc = await users_col.find_one({"_id": user_id}, {"topic_id": 1, "name": 1, "is_vip": 1}) or {}
+        existing_tid = doc.get("topic_id")
+        if existing_tid:
+            return int(existing_tid)
+
+        if not user_entity:
+            try:
+                user_entity = await bot.get_entity(user_id)
+            except Exception:
+                user_entity = None
+
+        raw_name = ""
+        if user_entity:
+            raw_name = " ".join(filter(None, [
+                getattr(user_entity, "first_name", ""),
+                getattr(user_entity, "last_name", "")
+            ])).strip()
+        if not raw_name:
+            raw_name = doc.get("name") or "User"
+
+        prefix = "👑 " if doc.get("is_vip") else "👤 "
+        topic_title = f"{prefix}{raw_name}"[:120]
+
+        try:
+            res = await bot(functions.channels.CreateForumTopicRequest(
+                channel=ADMIN_GROUP_ID,
+                title=topic_title
+            ))
+            topic_id = None
+            for upd in getattr(res, "updates", []):
+                if isinstance(upd, (types.UpdateNewChannelMessage, types.UpdateNewMessage)):
+                    topic_id = upd.message.id
+                    break
+                if isinstance(upd, types.UpdateMessageID):
+                    topic_id = upd.id
+                    break
+
+            if topic_id:
+                await users_col.update_one(
+                    {"_id": user_id},
+                    {"$set": {"topic_id": topic_id, "name": raw_name}},
+                    upsert=True
+                )
+                await topic_map_col.update_one(
+                    {"_id": topic_id},
+                    {"$set": {"user_id": user_id, "updated_at": datetime.now(timezone.utc)}},
+                    upsert=True
+                )
+                uname = f"@{user_entity.username}" if (user_entity and getattr(user_entity, "username", None)) else "None"
+                ulink = format_user_link(user_entity) if user_entity else f"[{raw_name}](tg://user?id={user_id})"
+                card = (
+                    f"🆕 **User Chat Topic** • {ulink}\n"
+                    f"├ 🆔 ID: `{user_id}` | Username: {uname}\n"
+                    f"└ 💬 Type directly here to reply to user"
+                )
+                intro_msg = await send_to_admin_inbox(user_id, card, parse_mode="md", _forced_topic_id=topic_id)
+                if intro_msg:
+                    await msg_map_col.insert_one({
+                        "admin_msg_id": intro_msg.id,
+                        "user_id": user_id,
+                        "created_at": datetime.now(timezone.utc)
+                    })
+                return int(topic_id)
+        except Exception as e:
+            logger.error(f"Failed to create forum topic for {user_id}: {e}")
+        return None
+
+
+async def send_to_admin_inbox(
+    user_id,
+    text: str,
+    buttons=None,
+    reply_to=None,
+    parse_mode: str = "md",
+    _forced_topic_id=None
+):
+    """
+    Sends an admin notification/log either to the user's Forum Topic in ADMIN_GROUP_ID
+    or to ADMIN_ID DM if ADMIN_GROUP_ID is not configured.
+    Self-heals if a topic was deleted by recreating it automatically.
+    """
+    target_chat = get_admin_inbox_chat_id()
+    if not ADMIN_GROUP_ID or not user_id:
+        return await bot.send_message(
+            target_chat,
+            text,
+            buttons=buttons,
+            reply_to=reply_to,
+            parse_mode=parse_mode
+        )
+
+    topic_id = _forced_topic_id or await get_or_create_user_topic(user_id)
+    effective_reply_to = reply_to if reply_to else topic_id
+
+    try:
+        return await bot.send_message(
+            ADMIN_GROUP_ID,
+            text,
+            buttons=buttons,
+            reply_to=effective_reply_to,
+            parse_mode=parse_mode
+        )
+    except Exception as e:
+        err_str = str(e).upper()
+        if any(k in err_str for k in ("TOPIC", "THREAD", "REPLY_MESSAGE_ID", "MESSAGE_ID_INVALID")):
+            logger.warning(f"Topic {topic_id} invalid/deleted for {user_id}, recreating...")
+            await users_col.update_one({"_id": user_id}, {"$unset": {"topic_id": ""}})
+            if topic_id:
+                await topic_map_col.delete_one({"_id": topic_id})
+            new_tid = await get_or_create_user_topic(user_id)
+            return await bot.send_message(
+                ADMIN_GROUP_ID,
+                text,
+                buttons=buttons,
+                reply_to=new_tid,
+                parse_mode=parse_mode
+            )
+        raise
+
+
+async def forward_to_admin_inbox(user_id: int, messages, sender=None):
+    """
+    Forwards single message or list of messages from `user_id` into their Forum Topic
+    (or ADMIN_ID DM), maps all resulting message IDs in `msg_map_col`, and returns forwarded msgs.
+    """
+    msg_list = messages if isinstance(messages, list) else [messages]
+    msg_ids = [m.id for m in msg_list]
+    now = datetime.now(timezone.utc)
+
+    if not ADMIN_GROUP_ID:
+        try:
+            fwd = await bot.forward_messages(ADMIN_ID, msg_ids, from_peer=user_id)
+            fwd_list = fwd if isinstance(fwd, list) else [fwd]
+            docs = [{"admin_msg_id": fm.id, "user_id": user_id, "created_at": now} for fm in fwd_list if fm]
+            if docs:
+                await msg_map_col.insert_many(docs)
+            return fwd_list
+        except Exception:
+            user_link = format_user_link(sender)
+            sent_list = []
+            for m in msg_list:
+                if has_real_media(m):
+                    sm = await bot.send_file(ADMIN_ID, m.media, caption=f"📩 **From {user_link}**\n{m.text or ''}", parse_mode="md")
+                else:
+                    sm = await bot.send_message(ADMIN_ID, f"📩 **From {user_link}:**\n{m.text or ''}", parse_mode="md")
+                sent_list.append(sm)
+            docs = [{"admin_msg_id": sm.id, "user_id": user_id, "created_at": now} for sm in sent_list if sm]
+            if docs:
+                await msg_map_col.insert_many(docs)
+            return sent_list
+
+    topic_id = await get_or_create_user_topic(user_id, user_entity=sender)
+    for attempt in range(2):
+        try:
+            res = await bot(functions.messages.ForwardMessagesRequest(
+                from_peer=user_id,
+                id=msg_ids,
+                to_peer=ADMIN_GROUP_ID,
+                top_msg_id=topic_id,
+                random_id=[int.from_bytes(os.urandom(8), "big", signed=True) for _ in msg_ids]
+            ))
+            fwd_ids = []
+            for upd in getattr(res, "updates", []):
+                if isinstance(upd, (types.UpdateNewChannelMessage, types.UpdateNewMessage)):
+                    fwd_ids.append(upd.message.id)
+                elif isinstance(upd, types.UpdateMessageID):
+                    fwd_ids.append(upd.id)
+
+            if fwd_ids:
+                docs = [{"admin_msg_id": fid, "user_id": user_id, "created_at": now} for fid in fwd_ids]
+                await msg_map_col.insert_many(docs)
+                return [types.Message(id=fid, peer_id=types.PeerChannel(ADMIN_GROUP_ID), date=now, message="") for fid in fwd_ids]
+            break
+        except Exception as e:
+            err_str = str(e).upper()
+            if attempt == 0 and any(k in err_str for k in ("TOPIC", "THREAD", "TOP_MSG_ID")):
+                await users_col.update_one({"_id": user_id}, {"$unset": {"topic_id": ""}})
+                if topic_id:
+                    await topic_map_col.delete_one({"_id": topic_id})
+                topic_id = await get_or_create_user_topic(user_id, user_entity=sender)
+                continue
+            logger.warning(f"Forum ForwardMessagesRequest fallback for {user_id}: {e}")
+            break
+
+    # Fallback if user has forwarding restricted (protected account)
+    user_link = format_user_link(sender)
+    sent_list = []
+    for m in msg_list:
+        if has_real_media(m):
+            sm = await bot.send_file(
+                ADMIN_GROUP_ID,
+                m.media,
+                caption=f"📩 **From {user_link}**\n{m.text or ''}".strip(),
+                reply_to=topic_id,
+                parse_mode="md"
+            )
+        else:
+            sm = await bot.send_message(
+                ADMIN_GROUP_ID,
+                f"📩 **From {user_link}:**\n{m.text or ''}".strip(),
+                reply_to=topic_id,
+                parse_mode="md"
+            )
+        sent_list.append(sm)
+    docs = [{"admin_msg_id": sm.id, "user_id": user_id, "created_at": now} for sm in sent_list if sm]
+    if docs:
+        await msg_map_col.insert_many(docs)
+    return sent_list
+
+
+async def resolve_target_user_from_admin_event(event):
+    """
+    Resolves the target user_id from an admin command or message in ADMIN_GROUP_ID or ADMIN_ID DM:
+    1. If inside a Forum Topic in ADMIN_GROUP_ID -> maps directly via topic_id!
+    2. If replying to a mapped message -> maps via msg_map_col!
+    """
+    topic_id = get_event_topic_id(event) if (ADMIN_GROUP_ID and event.chat_id == ADMIN_GROUP_ID) else None
+    if topic_id and topic_id != 1:
+        tmap = await topic_map_col.find_one({"_id": topic_id})
+        if tmap and tmap.get("user_id"):
+            return int(tmap["user_id"])
+        udoc = await users_col.find_one({"topic_id": topic_id}, {"_id": 1})
+        if udoc:
+            return int(udoc["_id"])
+
+    if event.is_reply:
+        replied = await event.get_reply_message()
+        if replied:
+            mapping = await msg_map_col.find_one({"admin_msg_id": replied.id})
+            if mapping and mapping.get("user_id"):
+                return int(mapping["user_id"])
+
+    return None
 
 
 # ---------------- HELPER FUNCTIONS ----------------
@@ -704,7 +982,8 @@ async def send_protected_media_group(user_id: int, msg_ids: list):
     Sends stored admin media IDs (photos AND videos together in album chunks up to 10)
     as a protected media group and returns all sent message IDs.
     """
-    stored_msgs = await bot.get_messages(ADMIN_ID, ids=msg_ids)
+    media_source_chat = await get_setting("media_source_chat_id", ADMIN_ID)
+    stored_msgs = await bot.get_messages(media_source_chat, ids=msg_ids)
     valid_msgs = [m for m in stored_msgs if has_real_media(m)]
     if not valid_msgs:
         return []
@@ -1092,6 +1371,18 @@ async def vip_member_action(event):
                 upsert=True
             )
             await append_chat_history(user_id, "model", "(User successfully joined the VIP Channel)")
+            if ADMIN_GROUP_ID:
+                udoc = await users_col.find_one({"_id": user_id}, {"topic_id": 1, "name": 1}) or {}
+                if udoc.get("topic_id"):
+                    try:
+                        raw_nm = udoc.get("name") or "User"
+                        await bot(functions.channels.EditForumTopicRequest(
+                            channel=ADMIN_GROUP_ID,
+                            topic_id=int(udoc["topic_id"]),
+                            title=f"👑 {raw_nm}"[:120]
+                        ))
+                    except Exception:
+                        pass
             logger.info(f"User {user_id} joined VIP Channel -> is_vip=True & cleared active link.")
         elif event.user_left or event.user_kicked:
             await users_col.update_one(
@@ -1147,6 +1438,8 @@ async def save_collected_media(mode: str, status_msg=None):
     msg_ids = [m.id for m in selected_msgs]
     media_collect_list = []
 
+    src_chat = selected_msgs[0].chat_id if selected_msgs else get_admin_inbox_chat_id()
+    await set_setting("media_source_chat_id", src_chat)
     if mode == "proofs":
         await set_setting("proof_msg_ids", msg_ids)
         done_txt = f"✅ Payment proof media saved! ({len(msg_ids)} items)"
@@ -1160,7 +1453,12 @@ async def save_collected_media(mode: str, status_msg=None):
         await bot.send_message(ADMIN_ID, done_txt)
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/cancel$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/id$"))
+async def cmd_id(event):
+    tid = get_event_topic_id(event)
+    await event.reply(f"🆔 **Chat ID:** `{event.chat_id}`\n🧵 **Topic ID:** `{tid or 'General / None'}`", parse_mode="md")
+
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/cancel$"))
 async def cmd_cancel(event):
     global admin_input_mode, media_collect_list
     if admin_input_mode:
@@ -1171,7 +1469,7 @@ async def cmd_cancel(event):
         await event.reply("ℹ️ Nothing active to cancel.")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
 async def cmd_setvip(event):
     text = event.pattern_match.group(1)
     if not text and event.is_reply:
@@ -1186,7 +1484,7 @@ async def cmd_setvip(event):
     await event.reply("✅ VIP Details updated!")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setbank(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setbank(?:\s+([\s\S]+))?$"))
 async def cmd_setbank(event):
     text = event.pattern_match.group(1)
     if not text and event.is_reply:
@@ -1201,7 +1499,7 @@ async def cmd_setbank(event):
     await event.reply("✅ Bank Details updated!")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setproofs$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setproofs$"))
 async def cmd_setproofs(event):
     global admin_input_mode, media_collect_list
     media_collect_list = []
@@ -1213,7 +1511,7 @@ async def cmd_setproofs(event):
     )
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/setsamples$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setsamples$"))
 async def cmd_setsamples(event):
     global admin_input_mode, media_collect_list
     media_collect_list = []
@@ -1225,19 +1523,12 @@ async def cmd_setsamples(event):
     )
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendbank$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendbank$"))
 async def cmd_sendbank(event):
-    if not event.is_reply:
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
-
-    replied = await event.get_reply_message()
-    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
-    if not mapping:
-        await event.reply(ADMIN_USER_NOT_FOUND)
-        return
-
-    target_id = mapping["user_id"]
     try:
         await send_bank_details_to_user(target_id, force_resend=True)
         target_entity = await bot.get_entity(target_id)
@@ -1247,19 +1538,12 @@ async def cmd_sendbank(event):
         await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/sendlink$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendlink$"))
 async def cmd_sendlink(event):
-    if not event.is_reply:
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
-
-    replied = await event.get_reply_message()
-    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
-    if not mapping:
-        await event.reply(ADMIN_USER_NOT_FOUND)
-        return
-
-    target_id = mapping["user_id"]
     try:
         target_link, status = await send_vip_invite_to_user(target_id)
         if status == "already_vip":
@@ -1272,19 +1556,12 @@ async def cmd_sendlink(event):
         await event.reply(f"{ADMIN_LINK_ERROR} {e}")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/info$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/info$"))
 async def cmd_info(event):
-    if not event.is_reply:
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
-
-    replied = await event.get_reply_message()
-    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
-    if not mapping:
-        await event.reply(ADMIN_USER_NOT_FOUND)
-        return
-
-    target_id = mapping["user_id"]
     doc = await users_col.find_one({"_id": target_id}) or {}
     try:
         entity = await bot.get_entity(target_id)
@@ -1311,19 +1588,12 @@ async def cmd_info(event):
     await event.reply(info_text, parse_mode="md")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/block$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/block$"))
 async def cmd_block(event):
-    if not event.is_reply:
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
-
-    replied = await event.get_reply_message()
-    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
-    if not mapping:
-        await event.reply(ADMIN_USER_NOT_FOUND)
-        return
-
-    target_id = mapping["user_id"]
     await cancel_payment_reminder(target_id)
     await users_col.update_one(
         {"_id": target_id},
@@ -1338,19 +1608,12 @@ async def cmd_block(event):
     await event.reply(f"{ADMIN_USER_BLOCKED_TEXT} {target_link}", parse_mode="md")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/unblock$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/unblock$"))
 async def cmd_unblock(event):
-    if not event.is_reply:
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
-
-    replied = await event.get_reply_message()
-    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id}) if replied else None
-    if not mapping:
-        await event.reply(ADMIN_USER_NOT_FOUND)
-        return
-
-    target_id = mapping["user_id"]
     await users_col.update_one(
         {"_id": target_id},
         {"$set": {"is_blocked": False}},
@@ -1364,7 +1627,7 @@ async def cmd_unblock(event):
     await event.reply(f"{ADMIN_USER_UNBLOCKED_TEXT} {target_link}", parse_mode="md")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/settings$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/settings$"))
 async def cmd_settings(event):
     text, buttons = await build_control_panel()
     await event.reply(text, buttons=buttons, parse_mode="md")
@@ -1419,7 +1682,7 @@ async def execute_broadcast(status_msg, query: dict, text: str, media, remove_bl
     await status_msg.edit(report, parse_mode="md")
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/broadcast(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/broadcast(?:\s+([\s\S]+))?$"))
 async def cmd_broadcast(event):
     text = event.pattern_match.group(1)
     media = None
@@ -1452,7 +1715,7 @@ async def cmd_broadcast(event):
     )
 
 
-@bot.on(events.NewMessage(from_users=ADMIN_ID, pattern=r"^/vipbroadcast(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/vipbroadcast(?:\s+([\s\S]+))?$"))
 async def cmd_vipbroadcast(event):
     text = event.pattern_match.group(1)
     media = None
@@ -1582,7 +1845,7 @@ async def callback_handler(event):
                 f"├ 🤖 Q1: {BUY_Q1_TEXT}\n"
                 f"└ 🤖 Q2: {BUY_Q2_TEXT}"
             )
-            admin_msg = await bot.send_message(ADMIN_ID, admin_notif, parse_mode="md")
+            admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
             await msg_map_col.insert_one({
                 "admin_msg_id": admin_msg.id,
                 "user_id": user_id,
@@ -1602,7 +1865,7 @@ async def callback_handler(event):
                     Button.inline(BTN_ADMIN_IGNORE, f"ignore_pay_{user_id}".encode())
                 ]
             ]
-            admin_msg = await bot.send_message(ADMIN_ID, admin_notif, buttons=admin_btns, parse_mode="md")
+            admin_msg = await send_to_admin_inbox(user_id, admin_notif, buttons=admin_btns, parse_mode="md")
             await msg_map_col.insert_one({
                 "admin_msg_id": admin_msg.id,
                 "user_id": user_id,
@@ -1639,8 +1902,7 @@ async def callback_handler(event):
         admin_input_mode = "vip"
         curr = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             f"💎 **Current VIP Details:**\n{curr}\n\n✏️ Send the new **VIP Details** text now:",
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
@@ -1650,8 +1912,7 @@ async def callback_handler(event):
         admin_input_mode = "bank"
         curr = await get_setting("bank_text", DEFAULT_BANK_TEXT)
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             f"🏦 **Current Bank Details:**\n{curr}\n\n✏️ Send the new **Bank Details** text now:",
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
@@ -1661,8 +1922,7 @@ async def callback_handler(event):
         admin_input_mode = "rules"
         curr = await get_setting("ai_rules", DEFAULT_AI_RULES)
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             f"🧠 **Current AI Rules:**\n{curr}\n\n✏️ Send new **AI Rules / Channel Info** now:",
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
@@ -1672,8 +1932,7 @@ async def callback_handler(event):
         media_collect_list = []
         admin_input_mode = "proofs"
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             "📸 Send up to 10 **Payment Proof** photos/videos now, then tap **✅ Done**:",
             buttons=MEDIA_COLLECT_BUTTONS,
             parse_mode="md"
@@ -1683,8 +1942,7 @@ async def callback_handler(event):
         media_collect_list = []
         admin_input_mode = "samples"
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             "🖼 Send up to 10 **Sample** photos & videos now (as an album or one-by-one), then tap **✅ Done**:",
             buttons=MEDIA_COLLECT_BUTTONS,
             parse_mode="md"
@@ -1693,8 +1951,7 @@ async def callback_handler(event):
     elif user_id == ADMIN_ID and data == "panel_broadcast":
         admin_input_mode = "broadcast"
         await event.answer()
-        await bot.send_message(
-            ADMIN_ID,
+        await event.respond(
             "📢 Send the **Broadcast** text or photo/video now:",
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
@@ -1783,8 +2040,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
                     f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
                     f"└ ❓ AI wasn't 100% sure — check photo above"
                 )
-                review_msg = await bot.send_message(
-                    ADMIN_ID,
+                review_msg = await send_to_admin_inbox(
+                    user_id,
                     review_card,
                     buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
                     parse_mode="md"
@@ -1818,8 +2075,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
                     f"└ ✅ 1-Time VIP Invite Link Sent"
                 )
 
-            auto_notif = await bot.send_message(
-                ADMIN_ID,
+            auto_notif = await send_to_admin_inbox(
+                user_id,
                 vip_card,
                 parse_mode="md"
             )
@@ -1834,8 +2091,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
                 f"🧾 **Payment Slip Received** • {user_link}\n"
                 f"└ ⏳ Waiting for VIP Invite Link"
             )
-            slip_action = await bot.send_message(
-                ADMIN_ID,
+            slip_action = await send_to_admin_inbox(
+                user_id,
                 slip_card,
                 buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
                 parse_mode="md"
@@ -1851,8 +2108,8 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
             f"🧾 **Payment Slip Received** • {user_link}\n"
             f"└ ⏳ Waiting for VIP Invite Link"
         )
-        slip_action = await bot.send_message(
-            ADMIN_ID,
+        slip_action = await send_to_admin_inbox(
+            user_id,
             slip_card,
             buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
             parse_mode="md"
@@ -1888,43 +2145,7 @@ async def process_user_album(key):
     user_doc = await users_col.find_one({"_id": user_id}) or {}
     awaiting_slip = user_doc.get("awaiting_slip", False)
 
-    try:
-        fwd_list = await bot.forward_messages(ADMIN_ID, [m.id for m in messages], from_peer=user_id)
-        if not isinstance(fwd_list, list):
-            fwd_list = [fwd_list]
-
-        now = datetime.now(timezone.utc)
-        docs = [
-            {
-                "admin_msg_id": fwd_m.id,
-                "user_id": user_id,
-                "created_at": now
-            }
-            for fwd_m in fwd_list if fwd_m
-        ]
-        if docs:
-            await msg_map_col.insert_many(docs)
-    except Exception:
-        user_link = format_user_link(sender)
-        files = [m.media for m in messages if has_real_media(m)]
-        captions = [m.text or "" for m in messages if has_real_media(m)]
-        if captions:
-            captions[0] = f"📩 **From {user_link}**\n{captions[0]}".strip()
-        sent_list = await bot.send_file(ADMIN_ID, files, caption=captions, parse_mode="md")
-        if not isinstance(sent_list, list):
-            sent_list = [sent_list]
-
-        now = datetime.now(timezone.utc)
-        docs = [
-            {
-                "admin_msg_id": sent_m.id,
-                "user_id": user_id,
-                "created_at": now
-            }
-            for sent_m in sent_list
-        ]
-        if docs:
-            await msg_map_col.insert_many(docs)
+    await forward_to_admin_inbox(user_id, messages, sender=sender)
 
     slip_candidates = [
         m for m in messages
@@ -1932,6 +2153,10 @@ async def process_user_album(key):
     ]
     if awaiting_slip and slip_candidates:
         await handle_slip_received(user_id, sender, user_doc, slip_msg=slip_candidates[0])
+        return
+
+    # VIP Members Auto-Reply Skip: do not send generic auto-replies to existing VIP members
+    if await is_user_currently_vip(user_id):
         return
 
     now = datetime.now(timezone.utc)
@@ -2078,7 +2303,7 @@ async def process_merged_ai_messages(user_id: int):
                 ask_buy_confirm = ai_result.get("ask_buy_confirm", False)
 
             # Only trigger Star payment if the user directly asks for it (not when forwarding a long promo post)
-            is_promo_paste = len(low_user) > 120 or "2000+ direct videos" in low_user or "bank payment" in low_user
+            is_promo_paste = len(low_user) > 120 or "2500+ direct videos" in low_user or "bank payment" in low_user
             direct_star_req = (
                 not is_promo_paste
                 and ("star" in low_user or "stars" in low_user)
@@ -2196,8 +2421,8 @@ async def process_merged_ai_messages(user_id: int):
                         f"├ 💬 User says they paid without a slip / asked to check bank\n"
                         f"└ 📝 Msg: `{combined_text[:120]}`"
                     )
-                    alert_msg = await bot.send_message(
-                        ADMIN_ID,
+                    alert_msg = await send_to_admin_inbox(
+                        user_id,
                         alert_card,
                         buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
                         parse_mode="md"
@@ -2227,8 +2452,8 @@ async def process_merged_ai_messages(user_id: int):
                     f"└ 💬 {safe_reply}"
                 )
 
-            log_msg = await bot.send_message(
-                ADMIN_ID,
+            log_msg = await send_to_admin_inbox(
+                user_id,
                 log_text,
                 reply_to=last_fwd_id,
                 parse_mode="md"
@@ -2250,11 +2475,17 @@ async def process_merged_ai_messages(user_id: int):
         logger.error(f"process_merged_ai_messages error for {user_id}: {e}", exc_info=True)
 
 
-@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private))
+@bot.on(events.NewMessage(incoming=True, func=lambda e: e.is_private or (ADMIN_GROUP_ID and e.chat_id == ADMIN_GROUP_ID)))
 async def private_message_router(event):
     global admin_input_mode, media_collect_list
     sender = await event.get_sender()
     if not sender:
+        return
+
+    if getattr(sender, "bot", False):
+        return
+
+    if ADMIN_GROUP_ID and event.chat_id == ADMIN_GROUP_ID and sender.id != ADMIN_ID:
         return
 
     # ---- A. ADMIN PANEL INPUTS OR REPLYING TO A USER ----
@@ -2262,7 +2493,10 @@ async def private_message_router(event):
         if event.text and event.text.startswith("/"):
             return
 
-        if admin_input_mode and not event.is_reply:
+        if getattr(event.message, "action", None):
+            return
+
+        if admin_input_mode:
             mode = admin_input_mode
 
             if mode in ("proofs", "samples"):
@@ -2335,48 +2569,42 @@ async def private_message_router(event):
                 )
                 return
 
-        if event.is_reply:
-            replied = await event.get_reply_message()
-            if replied:
-                mapping = await msg_map_col.find_one({"admin_msg_id": replied.id})
-                if mapping:
-                    target_uid = mapping["user_id"]
+        target_uid = await resolve_target_user_from_admin_event(event)
+        if target_uid:
+            if event.message.grouped_id:
+                key = (event.message.grouped_id, target_uid)
+                admin_album_buffer.setdefault(key, []).append((event.message, target_uid))
+                if key in admin_album_tasks:
+                    admin_album_tasks[key].cancel()
+                admin_album_tasks[key] = asyncio.create_task(process_admin_album(key))
+                return
 
-                    if event.message.grouped_id:
-                        key = (event.message.grouped_id, target_uid)
-                        admin_album_buffer.setdefault(key, []).append((event.message, target_uid))
-                        if key in admin_album_tasks:
-                            admin_album_tasks[key].cancel()
-                        admin_album_tasks[key] = asyncio.create_task(process_admin_album(key))
-                        return
-
-                    try:
-                        if has_real_media(event):
-                            await bot.send_file(
-                                target_uid,
-                                event.media,
-                                caption=event.text or "",
-                                parse_mode="md"
-                            )
-                            await append_chat_history(target_uid, "model", f"(Admin manually sent media: {event.text or 'photo/video'})")
-                        elif event.text:
-                            await bot.send_message(
-                                target_uid,
-                                event.text,
-                                parse_mode="md"
-                            )
-                            await append_chat_history(target_uid, "model", event.text)
-                        await users_col.update_one(
-                            {"_id": target_uid},
-                            {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
-                            upsert=True
-                        )
-                    except Exception as e:
-                        await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
-                else:
-                    await event.reply(ADMIN_USER_NOT_FOUND)
+            try:
+                if has_real_media(event):
+                    await bot.send_file(
+                        target_uid,
+                        event.media,
+                        caption=event.text or "",
+                        parse_mode="md"
+                    )
+                    await append_chat_history(target_uid, "model", f"(Admin manually sent media: {event.text or 'photo/video'})")
+                elif event.text:
+                    await bot.send_message(
+                        target_uid,
+                        event.text,
+                        parse_mode="md"
+                    )
+                    await append_chat_history(target_uid, "model", event.text)
+                await users_col.update_one(
+                    {"_id": target_uid},
+                    {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
+                    upsert=True
+                )
+            except Exception as e:
+                await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
         else:
-            await event.reply(ADMIN_NO_REPLY_WARNING)
+            if event.chat_id == ADMIN_ID or event.is_reply:
+                await event.reply(ADMIN_NO_REPLY_WARNING)
         return
 
     # ---- B. USER SENDING MESSAGE / SLIP TO BOT ----
@@ -2406,45 +2634,18 @@ async def private_message_router(event):
 
     is_slip_file = bool(awaiting_slip and (event.photo or is_pdf))
 
-    fwd_admin_id = None
-    try:
-        fwd_msg = await bot.forward_messages(ADMIN_ID, event.message)
-        if isinstance(fwd_msg, list):
-            fwd_msg = fwd_msg[0]
-        fwd_admin_id = fwd_msg.id
-
-        await msg_map_col.insert_one({
-            "admin_msg_id": fwd_msg.id,
-            "user_id": user_id,
-            "created_at": datetime.now(timezone.utc)
-        })
-    except Exception:
-        user_link = format_user_link(sender)
-        if has_real_media(event):
-            sent_fallback = await bot.send_file(
-                ADMIN_ID,
-                event.media,
-                caption=f"📩 **From {user_link}**\n{event.text or ''}",
-                parse_mode="md"
-            )
-        else:
-            sent_fallback = await bot.send_message(
-                ADMIN_ID,
-                f"📩 **From {user_link}:**\n{event.text or ''}",
-                parse_mode="md"
-            )
-        fwd_admin_id = sent_fallback.id
-        await msg_map_col.insert_one({
-            "admin_msg_id": sent_fallback.id,
-            "user_id": user_id,
-            "created_at": datetime.now(timezone.utc)
-        })
+    fwd_list = await forward_to_admin_inbox(user_id, event.message, sender=sender)
+    fwd_admin_id = fwd_list[0].id if fwd_list else None
 
     if event.text:
         await append_chat_history(user_id, "user", event.text)
 
     if is_slip_file:
         await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event)
+        return
+
+    # VIP Members Auto-Reply Skip: existing VIP members' messages go silently to Admin Inbox with NO AI or auto-reply
+    if await is_user_currently_vip(user_id):
         return
 
     now = datetime.now(timezone.utc)
@@ -2528,8 +2729,8 @@ async def payment_reminder_worker():
                                 safe_name = (user_doc.get("name") or "User").replace("[", "").replace("]", "")
                                 target_link = f"[{safe_name}](tg://user?id={user_id})"
 
-                            admin_rem_msg = await bot.send_message(
-                                ADMIN_ID,
+                            admin_rem_msg = await send_to_admin_inbox(
+                                user_id,
                                 f"⏰ **6h Payment Reminder Sent** • {target_link}\n└ 💬 {PAYMENT_REMINDER_6H_TEXT}",
                                 parse_mode="md"
                             )
@@ -2559,20 +2760,34 @@ async def setup_bot_commands():
             ]
         ))
 
+        admin_cmds_list = [
+            types.BotCommand(command="start", description="Open Main Menu"),
+            types.BotCommand(command="settings", description="Bot Control Panel"),
+            types.BotCommand(command="sendbank", description="Send Bank Details"),
+            types.BotCommand(command="sendlink", description="Send VIP Invite Link"),
+            types.BotCommand(command="info", description="View User Info"),
+            types.BotCommand(command="block", description="Block User"),
+            types.BotCommand(command="unblock", description="Unblock User"),
+            types.BotCommand(command="broadcast", description="Broadcast to Active Users"),
+            types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members"),
+            types.BotCommand(command="id", description="Show Chat & Topic ID")
+        ]
         admin_peer = await bot.get_input_entity(ADMIN_ID)
         await bot(functions.bots.SetBotCommandsRequest(
             scope=types.BotCommandScopePeer(peer=admin_peer),
             lang_code="",
-            commands=[
-                types.BotCommand(command="start", description="Open Main Menu"),
-                types.BotCommand(command="settings", description="Bot Control Panel"),
-                types.BotCommand(command="sendbank", description="Send Bank Details (Reply)"),
-                types.BotCommand(command="sendlink", description="Send VIP Invite Link (Reply)"),
-                types.BotCommand(command="info", description="View User Info (Reply)"),
-                types.BotCommand(command="broadcast", description="Broadcast to Active Users"),
-                types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
-            ]
+            commands=admin_cmds_list
         ))
+        if ADMIN_GROUP_ID:
+            try:
+                grp_peer = await bot.get_input_entity(ADMIN_GROUP_ID)
+                await bot(functions.bots.SetBotCommandsRequest(
+                    scope=types.BotCommandScopeChatAdmins(peer=grp_peer),
+                    lang_code="",
+                    commands=admin_cmds_list
+                ))
+            except Exception as ge:
+                logger.warning(f"Group command menu warning: {ge}")
         logger.info("Bot command menus configured successfully.")
     except Exception as e:
         logger.warning(f"Command menu setup warning: {e}")
