@@ -261,7 +261,7 @@ def get_admin_inbox_chat_id() -> int:
 
 def is_admin_authorized_chat(chat_id: int, sender_id: int) -> bool:
     """Allows admin actions in ADMIN_ID DM or by ADMIN_ID inside ADMIN_GROUP_ID."""
-    if sender_id != ADMIN_ID:
+    if not sender_id or int(sender_id) != int(ADMIN_ID):
         return False
     if chat_id == ADMIN_ID:
         return True
@@ -271,14 +271,18 @@ def is_admin_authorized_chat(chat_id: int, sender_id: int) -> bool:
 
 
 def get_event_topic_id(event):
-    """Extracts forum topic_id (top_msg_id) from a Telethon event/message in a forum supergroup."""
+    """Extracts forum topic_id from a Telethon event/message in a forum supergroup."""
     msg = getattr(event, "message", event)
     reply_to = getattr(msg, "reply_to", None)
     if not reply_to:
         return None
-    if getattr(reply_to, "forum_topic", False):
-        return getattr(reply_to, "reply_to_top_id", None) or getattr(reply_to, "reply_to_msg_id", None)
-    return getattr(reply_to, "reply_to_top_id", None)
+    top_id = getattr(reply_to, "reply_to_top_id", None)
+    msg_ref_id = getattr(reply_to, "reply_to_msg_id", None)
+    if top_id:
+        return int(top_id)
+    if getattr(reply_to, "forum_topic", False) and msg_ref_id:
+        return int(msg_ref_id)
+    return None
 
 
 async def get_or_create_user_topic(user_id: int, user_entity=None):
@@ -1481,12 +1485,12 @@ async def save_collected_media(mode: str, status_msg=None):
         await bot.send_message(ADMIN_ID, done_txt)
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/id$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/id(?:@\w+)?$"))
 async def cmd_id(event):
     tid = get_event_topic_id(event)
     await event.reply(f"🆔 **Chat ID:** `{event.chat_id}`\n🧵 **Topic ID:** `{tid or 'General / None'}`", parse_mode="md")
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/cancel$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/cancel(?:@\w+)?$"))
 async def cmd_cancel(event):
     global admin_input_mode, media_collect_list
     if admin_input_mode:
@@ -1497,7 +1501,7 @@ async def cmd_cancel(event):
         await event.reply("ℹ️ Nothing active to cancel.")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setvip(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setvip(?:@\w+)?(?:\s+([\s\S]+))?$"))
 async def cmd_setvip(event):
     text = event.pattern_match.group(1)
     if not text and event.is_reply:
@@ -1512,7 +1516,7 @@ async def cmd_setvip(event):
     await event.reply("✅ VIP Details updated!")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setbank(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setbank(?:@\w+)?(?:\s+([\s\S]+))?$"))
 async def cmd_setbank(event):
     text = event.pattern_match.group(1)
     if not text and event.is_reply:
@@ -1527,7 +1531,7 @@ async def cmd_setbank(event):
     await event.reply("✅ Bank Details updated!")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setproofs$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setproofs(?:@\w+)?$"))
 async def cmd_setproofs(event):
     global admin_input_mode, media_collect_list
     media_collect_list = []
@@ -1539,7 +1543,7 @@ async def cmd_setproofs(event):
     )
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setsamples$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setsamples(?:@\w+)?$"))
 async def cmd_setsamples(event):
     global admin_input_mode, media_collect_list
     media_collect_list = []
@@ -1551,7 +1555,7 @@ async def cmd_setsamples(event):
     )
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendbank$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendbank(?:@\w+)?$"))
 async def cmd_sendbank(event):
     target_id = await resolve_target_user_from_admin_event(event)
     if not target_id:
@@ -1566,7 +1570,7 @@ async def cmd_sendbank(event):
         await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendlink$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendlink(?:@\w+)?$"))
 async def cmd_sendlink(event):
     target_id = await resolve_target_user_from_admin_event(event)
     if not target_id:
@@ -1584,7 +1588,7 @@ async def cmd_sendlink(event):
         await event.reply(f"{ADMIN_LINK_ERROR} {e}")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/info$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/info(?:@\w+)?$"))
 async def cmd_info(event):
     target_id = await resolve_target_user_from_admin_event(event)
     if not target_id:
@@ -1616,7 +1620,7 @@ async def cmd_info(event):
     await event.reply(info_text, parse_mode="md")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/block$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/block(?:@\w+)?$"))
 async def cmd_block(event):
     target_id = await resolve_target_user_from_admin_event(event)
     if not target_id:
@@ -1636,7 +1640,7 @@ async def cmd_block(event):
     await event.reply(f"{ADMIN_USER_BLOCKED_TEXT} {target_link}", parse_mode="md")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/unblock$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/unblock(?:@\w+)?$"))
 async def cmd_unblock(event):
     target_id = await resolve_target_user_from_admin_event(event)
     if not target_id:
@@ -1655,7 +1659,7 @@ async def cmd_unblock(event):
     await event.reply(f"{ADMIN_USER_UNBLOCKED_TEXT} {target_link}", parse_mode="md")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/settings$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/settings(?:@\w+)?$"))
 async def cmd_settings(event):
     text, buttons = await build_control_panel()
     await event.reply(text, buttons=buttons, parse_mode="md")
@@ -1710,7 +1714,7 @@ async def execute_broadcast(status_msg, query: dict, text: str, media, remove_bl
     await status_msg.edit(report, parse_mode="md")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/broadcast(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/broadcast(?:@\w+)?(?:\s+([\s\S]+))?$"))
 async def cmd_broadcast(event):
     text = event.pattern_match.group(1)
     media = None
@@ -1743,7 +1747,7 @@ async def cmd_broadcast(event):
     )
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/vipbroadcast(?:\s+([\s\S]+))?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/vipbroadcast(?:@\w+)?(?:\s+([\s\S]+))?$"))
 async def cmd_vipbroadcast(event):
     text = event.pattern_match.group(1)
     media = None
@@ -2518,7 +2522,7 @@ async def private_message_router(event):
 
     # ---- A. ADMIN PANEL INPUTS OR REPLYING TO A USER ----
     if sender.id == ADMIN_ID:
-        if event.text and event.text.startswith("/"):
+        if event.text and re.match(r"^/[a-zA-Z0-9_]+(?:@\w+)?(?:\s|$)", event.text.strip()):
             return
 
         if getattr(event.message, "action", None):
