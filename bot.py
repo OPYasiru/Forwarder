@@ -315,8 +315,8 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
         if not raw_name:
             raw_name = doc.get("name") or "User"
 
-        prefix = "👑 " if doc.get("is_vip") else "👤 "
-        topic_title = f"{prefix}{raw_name}"[:120]
+        topic_title = raw_name[:120]
+        initial_icon_id = "5235579393115438657" if doc.get("is_vip") else "5417915203100613993"
 
         try:
             topic_id = None
@@ -324,7 +324,11 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
             async with ClientSession() as session:
                 async with session.post(
                     api_url,
-                    json={"chat_id": ADMIN_GROUP_ID, "name": topic_title},
+                    json={
+                        "chat_id": ADMIN_GROUP_ID,
+                        "name": topic_title,
+                        "icon_custom_emoji_id": initial_icon_id
+                    },
                     timeout=15
                 ) as resp:
                     res_json = await resp.json()
@@ -345,20 +349,6 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
                     {"$set": {"user_id": user_id, "updated_at": datetime.now(timezone.utc)}},
                     upsert=True
                 )
-                uname = f"@{user_entity.username}" if (user_entity and getattr(user_entity, "username", None)) else "None"
-                ulink = format_user_link(user_entity) if user_entity else f"[{raw_name}](tg://user?id={user_id})"
-                card = (
-                    f"🆕 **User Chat Topic** • {ulink}\n"
-                    f"├ 🆔 ID: `{user_id}` | Username: {uname}\n"
-                    f"└ 💬 Type directly here to reply to user"
-                )
-                intro_msg = await send_to_admin_inbox(user_id, card, parse_mode="md", _forced_topic_id=topic_id)
-                if intro_msg:
-                    await msg_map_col.insert_one({
-                        "admin_msg_id": intro_msg.id,
-                        "user_id": user_id,
-                        "created_at": datetime.now(timezone.utc)
-                    })
                 return int(topic_id)
         except Exception as e:
             logger.error(f"Failed to create forum topic for {user_id}: {e}")
@@ -1401,7 +1391,7 @@ async def vip_member_action(event):
                 udoc = await users_col.find_one({"_id": user_id}, {"topic_id": 1, "name": 1}) or {}
                 if udoc.get("topic_id"):
                     try:
-                        raw_nm = udoc.get("name") or "User"
+                        raw_nm = (udoc.get("name") or "User").lstrip("👤👑 ").strip() or "User"
                         edit_url = f"https://api.telegram.org/bot{BOT_TOKEN}/editForumTopic"
                         async with ClientSession() as session:
                             await session.post(
@@ -1409,7 +1399,8 @@ async def vip_member_action(event):
                                 json={
                                     "chat_id": ADMIN_GROUP_ID,
                                     "message_thread_id": int(udoc["topic_id"]),
-                                    "name": f"👑 {raw_nm}"[:120]
+                                    "name": raw_nm[:120],
+                                    "icon_custom_emoji_id": "5235579393115438657"
                                 },
                                 timeout=10
                             )
