@@ -1486,11 +1486,6 @@ async def save_collected_media(mode: str, status_msg=None):
         await bot.send_message(ADMIN_ID, done_txt)
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/id(?:@\w+)?$"))
-async def cmd_id(event):
-    tid = get_event_topic_id(event)
-    await event.reply(f"🆔 **Chat ID:** `{event.chat_id}`\n🧵 **Topic ID:** `{tid or 'General / None'}`", parse_mode="md")
-
 @bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/cancel(?:@\w+)?$"))
 async def cmd_cancel(event):
     global admin_input_mode, media_collect_list
@@ -1500,6 +1495,82 @@ async def cmd_cancel(event):
         await event.reply("✅ Cancelled active input mode.")
     else:
         await event.reply("ℹ️ Nothing active to cancel.")
+
+
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/del(?:@\w+)?$"))
+async def cmd_del(event):
+    if not event.is_reply:
+        warn = await event.reply("⚠️ Delete කරන්න ඕන message එකට reply කරලා `/del` ගහන්න.", parse_mode="md")
+        await asyncio.sleep(4)
+        try:
+            await bot.delete_messages(event.chat_id, [event.id, warn.id])
+        except Exception:
+            pass
+        return
+
+    replied = await event.get_reply_message()
+    if not replied:
+        return
+
+    mapping = await msg_map_col.find_one({"admin_msg_id": replied.id})
+    user_deleted_ok = False
+    user_err_reason = None
+
+    if mapping and mapping.get("user_id") and mapping.get("user_msg_ids"):
+        target_uid = int(mapping["user_id"])
+        u_msg_ids = [int(x) for x in mapping["user_msg_ids"] if str(x).isdigit()]
+        if u_msg_ids:
+            try:
+                await bot.delete_messages(target_uid, u_msg_ids)
+                user_deleted_ok = True
+            except Exception as e:
+                user_err_reason = str(e)
+                logger.warning(f"Failed to delete user message(s) {u_msg_ids} for {target_uid}: {e}")
+
+    # Delete the replied message(s) in Admin Topic / DM + the /del command message itself
+    admin_ids_to_del = [event.id, replied.id]
+    if mapping and mapping.get("admin_msg_ids"):
+        for aid in mapping["admin_msg_ids"]:
+            if int(aid) not in admin_ids_to_del:
+                admin_ids_to_del.append(int(aid))
+
+    try:
+        await bot.delete_messages(event.chat_id, admin_ids_to_del)
+    except Exception as e:
+        logger.warning(f"Admin side delete warning: {e}")
+
+    if mapping and mapping.get("user_msg_ids"):
+        if user_deleted_ok:
+            notice = await bot.send_message(
+                event.chat_id,
+                "🗑️ **Deleted from both User Chat & Topic!**",
+                reply_to=get_event_topic_id(event) if (ADMIN_GROUP_ID and event.chat_id == ADMIN_GROUP_ID) else None,
+                parse_mode="md"
+            )
+        else:
+            notice = await bot.send_message(
+                event.chat_id,
+                f"⚠️ **Topic message deleted**, but could not delete in User Chat (`{user_err_reason or 'older than 48h'}`).",
+                reply_to=get_event_topic_id(event) if (ADMIN_GROUP_ID and event.chat_id == ADMIN_GROUP_ID) else None,
+                parse_mode="md"
+            )
+        await asyncio.sleep(3.5)
+        try:
+            await bot.delete_messages(event.chat_id, [notice.id])
+        except Exception:
+            pass
+    else:
+        notice = await bot.send_message(
+            event.chat_id,
+            "🗑️ **Deleted from Topic** (User sent this message, so Telegram does not allow deleting it from their private chat).",
+            reply_to=get_event_topic_id(event) if (ADMIN_GROUP_ID and event.chat_id == ADMIN_GROUP_ID) else None,
+            parse_mode="md"
+        )
+        await asyncio.sleep(4.0)
+        try:
+            await bot.delete_messages(event.chat_id, [notice.id])
+        except Exception:
+            pass
 
 
 @bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/setvip(?:@\w+)?(?:\s+([\s\S]+))?$"))
@@ -2041,15 +2112,31 @@ async def process_admin_album(key):
         files = [m.media for m in messages if has_real_media(m)]
         captions = [m.text or "" for m in messages if has_real_media(m)]
         if files:
-            await bot.send_file(
+            sent_res = await bot.send_file(
                 target_uid,
                 files,
                 caption=captions,
                 parse_mode="md"
             )
+            sent_list = sent_res if isinstance(sent_res, list) else [sent_res]
+            u_ids = [sm.id for sm in sent_list if sm]
+            a_ids = [m.id for m in messages]
+            now_dt = datetime.now(timezone.utc)
+            if u_ids and a_ids:
+                docs = [
+                    {
+                        "admin_msg_id": aid,
+                        "admin_msg_ids": a_ids,
+                        "user_id": target_uid,
+                        "user_msg_ids": u_ids,
+                        "created_at": now_dt
+                    }
+                    for aid in a_ids
+                ]
+                await msg_map_col.insert_many(docs)
             await users_col.update_one(
                 {"_id": target_uid},
-                {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
+                {"$set": {"last_admin_reply": now_dt}},
                 upsert=True
             )
             await append_chat_history(target_uid, "model", "(Admin manually sent media album)")
@@ -2357,7 +2444,8 @@ async def process_merged_ai_messages(user_id: int):
             delay_sec = min(1.6, max(0.7, len(reply_text) * 0.025))
             await asyncio.sleep(delay_sec)
 
-            await bot.send_message(user_id, reply_text, parse_mode="md")
+            sent_ai_msg = await bot.send_message(user_id, reply_text, parse_mode="md")
+            ai_sent_user_msg_ids = [sent_ai_msg.id] if sent_ai_msg else []
             await append_chat_history(user_id, "model", reply_text)
 
             user_link = format_user_link(sender)
@@ -2493,7 +2581,9 @@ async def process_merged_ai_messages(user_id: int):
             )
             await msg_map_col.insert_one({
                 "admin_msg_id": log_msg.id,
+                "admin_msg_ids": [log_msg.id],
                 "user_id": user_id,
+                "user_msg_ids": ai_sent_user_msg_ids,
                 "created_at": now
             })
         finally:
@@ -2613,8 +2703,9 @@ async def private_message_router(event):
                 return
 
             try:
+                sent_u_msg = None
                 if has_real_media(event):
-                    await bot.send_file(
+                    sent_u_msg = await bot.send_file(
                         target_uid,
                         event.media,
                         caption=event.text or "",
@@ -2622,15 +2713,24 @@ async def private_message_router(event):
                     )
                     await append_chat_history(target_uid, "model", f"(Admin manually sent media: {event.text or 'photo/video'})")
                 elif event.text:
-                    await bot.send_message(
+                    sent_u_msg = await bot.send_message(
                         target_uid,
                         event.text,
                         parse_mode="md"
                     )
                     await append_chat_history(target_uid, "model", event.text)
+                now_dt = datetime.now(timezone.utc)
+                if sent_u_msg:
+                    await msg_map_col.insert_one({
+                        "admin_msg_id": event.id,
+                        "admin_msg_ids": [event.id],
+                        "user_id": target_uid,
+                        "user_msg_ids": [sent_u_msg.id],
+                        "created_at": now_dt
+                    })
                 await users_col.update_one(
                     {"_id": target_uid},
-                    {"$set": {"last_admin_reply": datetime.now(timezone.utc)}},
+                    {"$set": {"last_admin_reply": now_dt}},
                     upsert=True
                 )
             except Exception as e:
@@ -2795,6 +2895,7 @@ async def setup_bot_commands():
 
         admin_cmds_list = [
             types.BotCommand(command="start", description="Open Main Menu"),
+            types.BotCommand(command="del", description="Delete Replied Message from User Chat"),
             types.BotCommand(command="settings", description="Bot Control Panel"),
             types.BotCommand(command="sendbank", description="Send Bank Details"),
             types.BotCommand(command="sendlink", description="Send VIP Invite Link"),
@@ -2802,8 +2903,7 @@ async def setup_bot_commands():
             types.BotCommand(command="block", description="Block User"),
             types.BotCommand(command="unblock", description="Unblock User"),
             types.BotCommand(command="broadcast", description="Broadcast to Active Users"),
-            types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members"),
-            types.BotCommand(command="id", description="Show Chat & Topic ID")
+            types.BotCommand(command="vipbroadcast", description="Broadcast to VIP Members")
         ]
         admin_peer = await bot.get_input_entity(ADMIN_ID)
         await bot(functions.bots.SetBotCommandsRequest(
