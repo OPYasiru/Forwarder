@@ -621,12 +621,12 @@ async def send_human_buy_questions(user_id: int):
     """Sends the two buy confirmation questions with realistic human typing delays."""
     try:
         await send_typing_safely(user_id)
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(1.3)
         await bot.send_message(user_id, BUY_Q1_TEXT)
 
         await asyncio.sleep(0.6)
         await send_typing_safely(user_id)
-        await asyncio.sleep(2.2)
+        await asyncio.sleep(1.4)
         await bot.send_message(user_id, BUY_Q2_TEXT)
     except Exception as e:
         logger.error(f"Error sending buy questions to {user_id}: {e}")
@@ -2295,7 +2295,7 @@ async def process_merged_ai_messages(user_id: int):
     conversation state, enforces duplicate bank locks, and triggers hardcoded Star/VIP/Bank actions.
     """
     try:
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(1.2)
         if user_id in ai_in_flight:
             return
 
@@ -2441,7 +2441,7 @@ async def process_merged_ai_messages(user_id: int):
             if not link_already_sent and not is_vip and any(fake in reply_text.lower() for fake in ("menna vip link", "vip link eka damma", "vip link eka ewwa", "check kala. menna")):
                 reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
 
-            delay_sec = min(1.6, max(0.7, len(reply_text) * 0.025))
+            delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
 
             sent_ai_msg = await bot.send_message(user_id, reply_text, parse_mode="md")
