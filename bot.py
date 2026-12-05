@@ -223,7 +223,6 @@ ai_in_flight = set()
 admin_input_mode = None  # None | "vip" | "bank" | "rules" | "proofs" | "samples" | "broadcast"
 media_collect_list = []
 topic_creation_locks = {}
-vip_link_locks = {}
 
 spam_tracker = {}
 
@@ -922,68 +921,65 @@ async def send_vip_invite_to_user(target_id: int):
     """
     Reuses existing active invite link if user hasn't joined yet.
     Creates a new 1-time link ONLY if no valid link exists.
-    Protected by per-user asyncio.Lock so parallel calls never create/send duplicate links.
     Returns (target_link, status) where status is 'already_vip' | 'reused' | 'created'.
     """
-    lock = vip_link_locks.setdefault(target_id, asyncio.Lock())
-    async with lock:
-        target_entity = await bot.get_entity(target_id)
-        target_link = format_user_link(target_entity)
+    target_entity = await bot.get_entity(target_id)
+    target_link = format_user_link(target_entity)
 
-        if await is_user_currently_vip(target_id):
-            await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
-            await append_chat_history(target_id, "model", "(Informed user they are already a VIP member)")
-            return target_link, "already_vip"
+    if await is_user_currently_vip(target_id):
+        await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
+        await append_chat_history(target_id, "model", f"(Informed user they are already a VIP member)")
+        return target_link, "already_vip"
 
-        now = datetime.now(timezone.utc)
-        user_doc = await users_col.find_one({"_id": target_id}) or {}
-        existing_link = user_doc.get("active_vip_link")
-        link_expires_at = user_doc.get("vip_link_expires_at")
-        if link_expires_at and link_expires_at.tzinfo is None:
-            link_expires_at = link_expires_at.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    user_doc = await users_col.find_one({"_id": target_id}) or {}
+    existing_link = user_doc.get("active_vip_link")
+    link_expires_at = user_doc.get("vip_link_expires_at")
+    if link_expires_at and link_expires_at.tzinfo is None:
+        link_expires_at = link_expires_at.replace(tzinfo=timezone.utc)
 
-        if existing_link and link_expires_at and link_expires_at > (now + timedelta(minutes=10)):
-            await bot.send_message(
-                target_id,
-                f"{VIP_LINK_CONFIRMED_TEXT}\n{existing_link}",
-                link_preview=False
-            )
-            await append_chat_history(target_id, "model", "(Re-sent existing 1-Time VIP Invite Link)")
-            return target_link, "reused"
-
-        raw_name = " ".join(
-            filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
-        ).strip()
-        link_title = (raw_name or f"User_{target_id}")[:32]
-
-        expire_dt = now + timedelta(hours=24)
-        invite = await bot(functions.messages.ExportChatInviteRequest(
-            peer=VIP_CHANNEL_ID,
-            expire_date=int(expire_dt.timestamp()),
-            usage_limit=1,
-            title=link_title
-        ))
-        invite_link = invite.link
-
+    if existing_link and link_expires_at and link_expires_at > (now + timedelta(minutes=10)):
         await bot.send_message(
             target_id,
-            f"{VIP_LINK_CONFIRMED_TEXT}\n{invite_link}",
+            f"{VIP_LINK_CONFIRMED_TEXT}\n{existing_link}",
             link_preview=False
         )
-        await cancel_payment_reminder(target_id)
-        await users_col.update_one(
-            {"_id": target_id},
-            {"$set": {
-                "awaiting_buy_confirm": False,
-                "awaiting_slip": False,
-                "vip_link_sent": True,
-                "active_vip_link": invite_link,
-                "vip_link_expires_at": expire_dt
-            }},
-            upsert=True
-        )
-        await append_chat_history(target_id, "model", "(Sent 1-Time VIP Invite Link after payment confirmation)")
-        return target_link, "created"
+        await append_chat_history(target_id, "model", "(Re-sent existing 1-Time VIP Invite Link)")
+        return target_link, "reused"
+
+    raw_name = " ".join(
+        filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])
+    ).strip()
+    link_title = (raw_name or f"User_{target_id}")[:32]
+
+    expire_dt = now + timedelta(hours=24)
+    invite = await bot(functions.messages.ExportChatInviteRequest(
+        peer=VIP_CHANNEL_ID,
+        expire_date=int(expire_dt.timestamp()),
+        usage_limit=1,
+        title=link_title
+    ))
+    invite_link = invite.link
+
+    await bot.send_message(
+        target_id,
+        f"{VIP_LINK_CONFIRMED_TEXT}\n{invite_link}",
+        link_preview=False
+    )
+    await cancel_payment_reminder(target_id)
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {
+            "awaiting_buy_confirm": False,
+            "awaiting_slip": False,
+            "vip_link_sent": True,
+            "active_vip_link": invite_link,
+            "vip_link_expires_at": expire_dt
+        }},
+        upsert=True
+    )
+    await append_chat_history(target_id, "model", "(Sent 1-Time VIP Invite Link after payment confirmation)")
+    return target_link, "created"
 
 
 async def delete_proof_album_ids(user_id: int, ids_part: str):
@@ -1118,63 +1114,51 @@ async def send_samples_to_user(user_id: int) -> bool:
     return False
 
 
-# ---------------- GEMINI VISION: STRICT 3-WAY IMAGE & SLIP CLASSIFIER ----------------
-async def classify_uploaded_image(msg) -> dict:
+# ---------------- GEMINI VISION: REAL PAYMENT SLIP VERIFIER ----------------
+async def verify_payment_slip_image(msg) -> bool:
     """
-    Strictly classifies an uploaded photo into:
-      - 'payment_slip': clear, completed bank/remittance/e-wallet payment receipt showing a real paid amount (>= Rs. 500 or equivalent)
-      - 'unclear_slip': looks like a payment/bank screen or receipt, but blurry, $0.00/unpaid, wrong amount, or unreadable
-      - 'not_a_slip': channel post screenshot, handwritten notes, math notebook, meme, selfie, or random photo
-    FAIL-SAFE: If Vision API fails/times out, defaults to 'unclear_slip' (manual admin check) so fake images NEVER get auto-approved!
+    Uses Gemini Vision to check whether an uploaded photo is an actual bank receipt / online transfer slip.
+    Falls back to True only if API is unreachable so genuine customers aren't blocked.
     """
     if not GEMINI_API_KEY or not msg or not msg.photo:
-        return {"category": "unclear_slip", "summary": ""}
+        return True
 
     try:
         img_bytes = await bot.download_media(msg, file=bytes)
         if not img_bytes:
-            return {"category": "unclear_slip", "summary": ""}
+            return True
         b64_img = base64.b64encode(img_bytes).decode("utf-8")
 
         prompt = (
-            "You are a strict payment verification inspector. Examine this image carefully and classify it into ONE of three categories:\n"
-            "1. 'payment_slip': MUST be a clear, genuine bank deposit receipt, ATM/CDM slip, Sri Lankan mobile banking/e-wallet transfer screenshot "
-            "(Commercial, Peoples, BOC, Sampath, HNB, Seylan, NDB, Frimi, Solo, iPay, Genie, eZ Cash, mCash), OR international remittance receipt (Wise, Remitly, Western Union, etc.) "
-            "that CLEARLY shows a COMPLETED/SUCCESSFUL payment transaction with a positive paid amount of at least LKR 500 (or equivalent foreign currency > 0).\n"
-            "   - NEVER classify a wallet balance screen showing 0.00 (e.g. PayPal USD 0.00), a failed/pending screen, or a screen without a completed transfer amount as 'payment_slip'!\n"
-            "2. 'unclear_slip': It appears to be a banking/payment app screen or receipt, but it is blurry, cropped, shows 0.00/no completed payment, or cannot be verified with certainty.\n"
-            "3. 'not_a_slip': It is NOT a bank/payment receipt at all — for example: handwritten notebook pages, math equations, Telegram channel post screenshots, selfies, memes, or random photos.\n"
-            "If 'not_a_slip', also provide a short 1-sentence 'summary' of what the image actually shows.\n"
-            'Respond ONLY with valid JSON: {"category": "payment_slip" | "unclear_slip" | "not_a_slip", "summary": "..."}'
+            "Look at this image carefully. Is this a bank deposit receipt, ATM slip, "
+            "or mobile banking / online fund transfer confirmation screenshot showing a payment transaction? "
+            'Respond ONLY with valid JSON: {"is_slip": true} or {"is_slip": false}'
         )
 
-        models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemma-3-27b-it"]
+        models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+        payload = {
+            "contents": [
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": prompt},
+                        {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}}
+                    ]
+                }
+            ],
+            "generationConfig": {
+                "temperature": 0.1,
+                "maxOutputTokens": 60,
+                "responseMimeType": "application/json"
+            }
+        }
+
         async with ClientSession() as session:
             for model_name in models:
                 url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
-                gen_config = {
-                    "temperature": 0.1,
-                    "maxOutputTokens": 120
-                }
-                if not model_name.startswith("gemma"):
-                    gen_config["responseMimeType"] = "application/json"
-
-                payload = {
-                    "contents": [
-                        {
-                            "role": "user",
-                            "parts": [
-                                {"text": prompt},
-                                {"inlineData": {"mimeType": "image/jpeg", "data": b64_img}}
-                            ]
-                        }
-                    ],
-                    "generationConfig": gen_config
-                }
                 try:
                     async with session.post(url, json=payload, timeout=20) as resp:
                         if resp.status != 200:
-                            logger.warning(f"Slip vision ({model_name}) HTTP {resp.status}")
                             continue
                         data = await resp.json()
 
@@ -1186,17 +1170,14 @@ async def classify_uploaded_image(msg) -> dict:
                         .strip()
                     )
                     parsed = extract_json_object(raw_text)
-                    if isinstance(parsed, dict) and parsed.get("category") in ("payment_slip", "unclear_slip", "not_a_slip"):
-                        return {
-                            "category": parsed["category"],
-                            "summary": str(parsed.get("summary", "")).strip()
-                        }
+                    if isinstance(parsed, dict):
+                        return bool(parsed.get("is_slip", False))
                 except Exception as e:
                     logger.warning(f"Slip vision ({model_name}) error: {e}")
     except Exception as e:
         logger.warning(f"Slip download/vision error: {e}")
 
-    return {"category": "unclear_slip", "summary": ""}
+    return True
 
 
 # ---------------- FREE GEMINI AI ENGINE (REAL-TIME MEMORY + STRICT LOCKS) ----------------
@@ -2163,70 +2144,34 @@ async def process_admin_album(key):
         await bot.send_message(ADMIN_ID, f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
-async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=None, reply_event=None, fwd_admin_id=None):
+async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=None, reply_event=None):
     user_link = format_user_link(sender)
     auto_pilot_on = await is_auto_pilot_enabled()
-
-    # Cancel any queued AI text reply so photo + caption sent together never race
-    if user_id in ai_msg_tasks:
-        ai_msg_tasks[user_id].cancel()
-        ai_msg_tasks.pop(user_id, None)
-    ai_msg_buffer.pop(user_id, None)
-
-    if slip_msg and slip_msg.photo:
-        await send_typing_safely(user_id)
-        vision_res = await classify_uploaded_image(slip_msg)
-        category = vision_res.get("category", "payment_slip")
-        img_summary = vision_res.get("summary", "")
-
-        if category == "not_a_slip":
-            caption_txt = (getattr(slip_msg, "text", "") or "").strip()
-            ctx_note = f"(User sent a non-slip image/screenshot{f': {img_summary}' if img_summary else ''})"
-            await append_chat_history(user_id, "user", ctx_note)
-
-            now = datetime.now(timezone.utc)
-            last_admin_reply = user_doc.get("last_admin_reply")
-            if last_admin_reply and last_admin_reply.tzinfo is None:
-                last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
-            admin_active_recently = bool(last_admin_reply and (now - last_admin_reply) < timedelta(minutes=15))
-
-            if GEMINI_API_KEY and not admin_active_recently and not await is_user_currently_vip(user_id):
-                ai_prompt_text = caption_txt if caption_txt else f"[Sent an image/screenshot: {img_summary or 'channel post / photo'}]"
-                ai_msg_buffer.setdefault(user_id, []).append({
-                    "text": ai_prompt_text,
-                    "fwd_id": fwd_admin_id,
-                    "sender": sender
-                })
-                if user_id not in ai_in_flight:
-                    if user_id in ai_msg_tasks:
-                        ai_msg_tasks[user_id].cancel()
-                    ai_msg_tasks[user_id] = asyncio.create_task(process_merged_ai_messages(user_id))
-            return
-
-        if category == "unclear_slip":
-            await append_chat_history(user_id, "user", "(Uploaded Unclear/Blurry Payment Slip Photo)")
-            await bot.send_message(user_id, SOFT_REVIEW_SLIP_REPLY, parse_mode="md")
-            await append_chat_history(user_id, "model", SOFT_REVIEW_SLIP_REPLY)
-            review_card = (
-                f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
-                f"└ ❓ Slip image is blurry/unclear — check photo above"
-            )
-            review_msg = await send_to_admin_inbox(
-                user_id,
-                review_card,
-                buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
-                parse_mode="md"
-            )
-            await msg_map_col.insert_one({
-                "admin_msg_id": review_msg.id,
-                "user_id": user_id,
-                "created_at": datetime.now(timezone.utc)
-            })
-            return
-
     await append_chat_history(user_id, "user", "(Uploaded Payment Slip Photo/PDF)")
 
     if auto_pilot_on:
+        if slip_msg and slip_msg.photo:
+            await send_typing_safely(user_id)
+            is_valid_slip = await verify_payment_slip_image(slip_msg)
+            if not is_valid_slip:
+                await bot.send_message(user_id, SOFT_REVIEW_SLIP_REPLY, parse_mode="md")
+                await append_chat_history(user_id, "model", SOFT_REVIEW_SLIP_REPLY)
+                review_card = (
+                    f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
+                    f"└ ❓ AI wasn't 100% sure — check photo above"
+                )
+                review_msg = await send_to_admin_inbox(
+                    user_id,
+                    review_card,
+                    buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                    parse_mode="md"
+                )
+                await msg_map_col.insert_one({
+                    "admin_msg_id": review_msg.id,
+                    "user_id": user_id,
+                    "created_at": datetime.now(timezone.utc)
+                })
+                return
 
         await cancel_payment_reminder(user_id)
         try:
@@ -2567,14 +2512,15 @@ async def process_merged_ai_messages(user_id: int):
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
-            # 5. If already VIP or link was already sent earlier, remind without generating any new link
+            # 5. Re-send existing unused VIP link ONLY if already generated, or block if already VIP
             if auto_pilot_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
                 if await is_user_currently_vip(user_id):
                     await bot.send_message(user_id, ALREADY_VIP_REPLY, parse_mode="md")
                     actions_taken.append("👑 Already VIP Info")
                 elif user_doc.get("active_vip_link"):
-                    await bot.send_message(user_id, LINK_ALREADY_SENT_REPLY, parse_mode="md")
-                    actions_taken.append("🔗 Reminded Existing Link")
+                    _, status = await send_vip_invite_to_user(user_id)
+                    if status == "reused":
+                        actions_taken.append("🔁 Re-sent VIP Link")
 
             # 6. Manual Payment Check Escalation (if user paid without slip / asks to check bank manually)
             no_slip_phrases = (
@@ -2828,7 +2774,7 @@ async def private_message_router(event):
         await append_chat_history(user_id, "user", event.text)
 
     if is_slip_file:
-        await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event, fwd_admin_id=fwd_admin_id)
+        await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event)
         return
 
     # VIP Members Auto-Reply Skip: existing VIP members' messages go silently to Admin Inbox with NO AI or auto-reply
