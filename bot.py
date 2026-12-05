@@ -1114,25 +1114,32 @@ async def send_samples_to_user(user_id: int) -> bool:
     return False
 
 
-# ---------------- GEMINI VISION: REAL PAYMENT SLIP VERIFIER ----------------
-async def verify_payment_slip_image(msg) -> bool:
+# ---------------- GEMINI VISION: 3-WAY IMAGE & SLIP CLASSIFIER ----------------
+async def classify_uploaded_image(msg) -> dict:
     """
-    Uses Gemini Vision to check whether an uploaded photo is an actual bank receipt / online transfer slip.
-    Falls back to True only if API is unreachable so genuine customers aren't blocked.
+    Classifies an uploaded photo into:
+      - 'payment_slip': clear bank receipt, ATM/CDM slip, or mobile banking transfer screenshot
+      - 'unclear_slip': looks like a bank/payment receipt or transfer screen, but blurry/cropped/unreadable
+      - 'not_a_slip': channel post screenshot, meme, normal photo, selfie, etc. (also extracts short summary)
+    Falls back to {'category': 'payment_slip', 'summary': ''} if API is unreachable so genuine customers aren't blocked.
     """
     if not GEMINI_API_KEY or not msg or not msg.photo:
-        return True
+        return {"category": "payment_slip", "summary": ""}
 
     try:
         img_bytes = await bot.download_media(msg, file=bytes)
         if not img_bytes:
-            return True
+            return {"category": "payment_slip", "summary": ""}
         b64_img = base64.b64encode(img_bytes).decode("utf-8")
 
         prompt = (
-            "Look at this image carefully. Is this a bank deposit receipt, ATM slip, "
-            "or mobile banking / online fund transfer confirmation screenshot showing a payment transaction? "
-            'Respond ONLY with valid JSON: {"is_slip": true} or {"is_slip": false}'
+            "Analyze this image carefully and classify it into ONE of three categories:\n"
+            "1. 'payment_slip': A clear bank deposit receipt, ATM/CDM slip, or mobile banking / online fund transfer "
+            "confirmation screenshot (Sri Lankan banks like Commercial, Peoples, BOC, Sampath, HNB, Seylan, NDB, Frimi, Solo, iPay, Genie, eZ Cash, mCash, etc.) showing a completed payment transaction.\n"
+            "2. 'unclear_slip': It IS a bank receipt, ATM slip, or banking transfer screen, but it is too blurry, cut off, or unreadable to verify.\n"
+            "3. 'not_a_slip': It is NOT a payment receipt at all — for example, a screenshot of a Telegram channel post/video, a meme, a selfie, or a random photo.\n"
+            "If 'not_a_slip', also provide a short 1-sentence 'summary' of any visible text or what the image shows.\n"
+            'Respond ONLY with valid JSON: {"category": "payment_slip" | "unclear_slip" | "not_a_slip", "summary": "..."}'
         )
 
         models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
@@ -1148,7 +1155,7 @@ async def verify_payment_slip_image(msg) -> bool:
             ],
             "generationConfig": {
                 "temperature": 0.1,
-                "maxOutputTokens": 60,
+                "maxOutputTokens": 120,
                 "responseMimeType": "application/json"
             }
         }
@@ -1170,14 +1177,17 @@ async def verify_payment_slip_image(msg) -> bool:
                         .strip()
                     )
                     parsed = extract_json_object(raw_text)
-                    if isinstance(parsed, dict):
-                        return bool(parsed.get("is_slip", False))
+                    if isinstance(parsed, dict) and parsed.get("category") in ("payment_slip", "unclear_slip", "not_a_slip"):
+                        return {
+                            "category": parsed["category"],
+                            "summary": str(parsed.get("summary", "")).strip()
+                        }
                 except Exception as e:
                     logger.warning(f"Slip vision ({model_name}) error: {e}")
     except Exception as e:
         logger.warning(f"Slip download/vision error: {e}")
 
-    return True
+    return {"category": "payment_slip", "summary": ""}
 
 
 # ---------------- FREE GEMINI AI ENGINE (REAL-TIME MEMORY + STRICT LOCKS) ----------------
@@ -2144,34 +2154,64 @@ async def process_admin_album(key):
         await bot.send_message(ADMIN_ID, f"{ADMIN_DELIVERY_FAILED} {e}")
 
 
-async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=None, reply_event=None):
+async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=None, reply_event=None, fwd_admin_id=None):
     user_link = format_user_link(sender)
     auto_pilot_on = await is_auto_pilot_enabled()
+
+    if auto_pilot_on and slip_msg and slip_msg.photo:
+        await send_typing_safely(user_id)
+        vision_res = await classify_uploaded_image(slip_msg)
+        category = vision_res.get("category", "payment_slip")
+        img_summary = vision_res.get("summary", "")
+
+        if category == "not_a_slip":
+            caption_txt = (getattr(slip_msg, "text", "") or "").strip()
+            ctx_note = f"(User sent a non-slip image/screenshot{f': {img_summary}' if img_summary else ''})"
+            await append_chat_history(user_id, "user", ctx_note)
+
+            now = datetime.now(timezone.utc)
+            last_admin_reply = user_doc.get("last_admin_reply")
+            if last_admin_reply and last_admin_reply.tzinfo is None:
+                last_admin_reply = last_admin_reply.replace(tzinfo=timezone.utc)
+            admin_active_recently = bool(last_admin_reply and (now - last_admin_reply) < timedelta(minutes=15))
+
+            if GEMINI_API_KEY and not admin_active_recently and not await is_user_currently_vip(user_id):
+                ai_prompt_text = caption_txt if caption_txt else f"[Sent an image/screenshot: {img_summary or 'channel post / photo'}]"
+                ai_msg_buffer.setdefault(user_id, []).append({
+                    "text": ai_prompt_text,
+                    "fwd_id": fwd_admin_id,
+                    "sender": sender
+                })
+                if user_id not in ai_in_flight:
+                    if user_id in ai_msg_tasks:
+                        ai_msg_tasks[user_id].cancel()
+                    ai_msg_tasks[user_id] = asyncio.create_task(process_merged_ai_messages(user_id))
+            return
+
+        if category == "unclear_slip":
+            await append_chat_history(user_id, "user", "(Uploaded Unclear/Blurry Payment Slip Photo)")
+            await bot.send_message(user_id, SOFT_REVIEW_SLIP_REPLY, parse_mode="md")
+            await append_chat_history(user_id, "model", SOFT_REVIEW_SLIP_REPLY)
+            review_card = (
+                f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
+                f"└ ❓ Slip image is blurry/unclear — check photo above"
+            )
+            review_msg = await send_to_admin_inbox(
+                user_id,
+                review_card,
+                buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                parse_mode="md"
+            )
+            await msg_map_col.insert_one({
+                "admin_msg_id": review_msg.id,
+                "user_id": user_id,
+                "created_at": datetime.now(timezone.utc)
+            })
+            return
+
     await append_chat_history(user_id, "user", "(Uploaded Payment Slip Photo/PDF)")
 
     if auto_pilot_on:
-        if slip_msg and slip_msg.photo:
-            await send_typing_safely(user_id)
-            is_valid_slip = await verify_payment_slip_image(slip_msg)
-            if not is_valid_slip:
-                await bot.send_message(user_id, SOFT_REVIEW_SLIP_REPLY, parse_mode="md")
-                await append_chat_history(user_id, "model", SOFT_REVIEW_SLIP_REPLY)
-                review_card = (
-                    f"⚠️ **Slip Needs Manual Check** • {user_link}\n"
-                    f"└ ❓ AI wasn't 100% sure — check photo above"
-                )
-                review_msg = await send_to_admin_inbox(
-                    user_id,
-                    review_card,
-                    buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
-                    parse_mode="md"
-                )
-                await msg_map_col.insert_one({
-                    "admin_msg_id": review_msg.id,
-                    "user_id": user_id,
-                    "created_at": datetime.now(timezone.utc)
-                })
-                return
 
         await cancel_payment_reminder(user_id)
         try:
@@ -2774,7 +2814,7 @@ async def private_message_router(event):
         await append_chat_history(user_id, "user", event.text)
 
     if is_slip_file:
-        await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event)
+        await handle_slip_received(user_id, sender, user_doc, slip_msg=event.message, reply_event=event, fwd_admin_id=fwd_admin_id)
         return
 
     # VIP Members Auto-Reply Skip: existing VIP members' messages go silently to Admin Inbox with NO AI or auto-reply
