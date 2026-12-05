@@ -1235,16 +1235,17 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "- send_star_link=true ONLY IF the user directly asks to pay via Telegram Stars in their own words (e.g., 'star payment kohomada', 'stars walin barida', 'star link denna'). NEVER set send_star_link=true just because the user forwarded/pasted our channel promo post that lists 'Telegram Star Payment'!\n"
         "- CRITICAL ANTI-FAKE RULE: You CANNOT verify bank transfers without a slip image/PDF, and you CANNOT send a VIP link in your text! NEVER write 'check kala' or 'menna VIP link eka' unless link_already_sent=True!\n"
         "- If the user says they paid WITHOUT a slip (e.g., 'slip ewanna widiyak na', 'check karala balanna', 'salli damma slip na', gives sender name/time instead of a slip image/PDF): set needs_manual_check=true and tell them honestly that without a slip (Photo/PDF) it won't auto-send, so the admin will check the bank manually and send the link soon.\n"
-        "- If link_already_sent=True or is_vip=True: NEVER ask for payment or a slip again, and NEVER set send_bank=true. Tell them to join using the VIP invite link already sent above.\n"
+        "- If link_already_sent=True or is_vip=True: NEVER ask for payment or a slip again, NEVER set send_bank=true, and NEVER claim you sent a new link (you CANNOT send invite links in text!).\n"
+        "  - If they say the link doesn't work, expired, channel isn't showing, or ask for a new link ('join wenna ba', 'channel penne na', 'aluth link ekak denna', 'link wada na'): set needs_link_help=true and reply naturally in 1 short line telling them to wait a moment while admin checks and sends a fresh link (also briefly mention enabling sensitive content in Telegram settings if channel doesn't show).\n"
+        "  - Otherwise if they just ask where the link is, tell them in 1 short line to join using the link sent above.\n"
         "- If user says closing words ('hari', 'ahh hari', 'ok', 'thanks'), close in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all action flags false.\n"
         "- send_samples=true IF user asks what content is inside or asks for samples/previews.\n"
-        "- send_proofs=true IF user asks for payment proofs.\n"
-        "- send_vip_link=true ONLY IF link_already_sent=True (an active link was ALREADY generated earlier) and the user asks to re-send that existing link.\n\n"
+        "- send_proofs=true IF user asks for payment proofs.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
         f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_already_sent={bank_already_sent}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
         f"REAL-TIME CONVERSATION TIMELINE:\n{history_summary}\n\n"
-        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "send_vip_link": false, "needs_manual_check": false}'
+        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "needs_link_help": false, "needs_manual_check": false}'
     )
 
     raw_history = list(user_doc.get("chat_history", [])[-25:])
@@ -1316,7 +1317,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                         "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
                         "send_samples": bool(parsed.get("send_samples", False)),
                         "send_proofs": bool(parsed.get("send_proofs", False)),
-                        "send_vip_link": bool(parsed.get("send_vip_link", False)),
+                        "needs_link_help": bool(parsed.get("needs_link_help", False)),
                         "needs_manual_check": bool(parsed.get("needs_manual_check", False))
                     }
             except Exception as e:
@@ -2390,13 +2391,13 @@ async def process_merged_ai_messages(user_id: int):
             if not ai_result or not ai_result.get("reply"):
                 if is_vip or link_already_sent:
                     ai_result = {
-                        "reply": "Uda ewala thiyena link eken VIP channel ekata join wenna mchn.",
+                        "reply": "Link eka wada nathnam poddak inna mchn, admin check karala aluth link ekak ewannam.",
                         "send_bank": False,
                         "send_star_link": False,
                         "ask_buy_confirm": False,
                         "send_samples": False,
                         "send_proofs": False,
-                        "send_vip_link": False
+                        "needs_link_help": True
                     }
                 elif closing_chat:
                     ai_result = {
@@ -2490,11 +2491,19 @@ async def process_merged_ai_messages(user_id: int):
 
             wants_samples = ai_result.get("send_samples", False)
             wants_proofs = ai_result.get("send_proofs", False)
-            wants_vip_link = ai_result.get("send_vip_link", False)
+            needs_link_help = ai_result.get("needs_link_help", False)
 
-            # Hard anti-hallucination guard: never allow fake "Menna VIP link eka" text if no VIP link was actually sent
-            if not link_already_sent and not is_vip and any(fake in reply_text.lower() for fake in ("menna vip link", "vip link eka damma", "vip link eka ewwa", "check kala. menna")):
-                reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
+            # Hard anti-hallucination guard: never allow AI to pretend it already sent a VIP link
+            fake_link_claims = (
+                "menna vip link", "menna aluth link", "aluth invite link ekak ewwa",
+                "vip link eka damma", "vip link eka ewwa", "check kala. menna", "link ekak ewwa"
+            )
+            if any(fake in reply_text.lower() for fake in fake_link_claims):
+                if link_already_sent or is_vip:
+                    reply_text = "Poddak inna mchn, admin check karala aluth link ekak ewannam (18+ channel nisa Telegram settings wala sensitive content on karalada balanna)."
+                    needs_link_help = True
+                else:
+                    reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
 
             delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
@@ -2567,14 +2576,38 @@ async def process_merged_ai_messages(user_id: int):
                 if sent_now:
                     actions_taken.append("🏦 Bank Details")
 
-            # 5. If already VIP or link was already sent earlier, remind without generating any new link
-            if auto_pilot_on and (wants_vip_link or (link_already_sent and "link" in low_user)):
-                if await is_user_currently_vip(user_id):
-                    await bot.send_message(user_id, ALREADY_VIP_REPLY, parse_mode="md")
-                    actions_taken.append("👑 Already VIP Info")
-                elif user_doc.get("active_vip_link"):
-                    await bot.send_message(user_id, LINK_ALREADY_SENT_REPLY, parse_mode="md")
-                    actions_taken.append("🔗 Reminded Existing Link")
+            # 5. If user already got a link (or is VIP) and reports join/link/channel issue, escalate cleanly to Admin Topic
+            link_issue_tokens = (
+                "join wenna ba", "join wenna bane", "join wenne na", "penne na", "penne nane",
+                "wada na", "wada nane", "expire", "aluth link", "aluth ekak", "link eka", "link ek"
+            )
+            if (link_already_sent or is_vip) and (needs_link_help or any(t in low_user for t in link_issue_tokens)):
+                last_link_alert = user_doc.get("last_link_issue_alert")
+                if last_link_alert and last_link_alert.tzinfo is None:
+                    last_link_alert = last_link_alert.replace(tzinfo=timezone.utc)
+                if not last_link_alert or (now - last_link_alert) > timedelta(minutes=5):
+                    link_alert_card = (
+                        f"🔗 **VIP Link / Join Issue** • {user_link}\n"
+                        f"├ 💬 User says link expired / can't join / channel not visible\n"
+                        f"└ 📝 Msg: `{combined_text[:120]}`"
+                    )
+                    l_msg = await send_to_admin_inbox(
+                        user_id,
+                        link_alert_card,
+                        buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                        parse_mode="md"
+                    )
+                    await msg_map_col.insert_one({
+                        "admin_msg_id": l_msg.id,
+                        "user_id": user_id,
+                        "created_at": now
+                    })
+                    await users_col.update_one(
+                        {"_id": user_id},
+                        {"$set": {"last_link_issue_alert": now}},
+                        upsert=True
+                    )
+                    actions_taken.append("🔗 Alerted Admin (New Link Request)")
 
             # 6. Manual Payment Check Escalation (if user paid without slip / asks to check bank manually)
             no_slip_phrases = (
