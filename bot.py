@@ -1990,7 +1990,7 @@ async def callback_handler(event):
         if (last_req and (now - last_req) < timedelta(hours=1)) or (
             u_doc.get("bank_msg_visible", False) and last_bank and (now - last_bank) < timedelta(hours=1)
         ):
-            await event.answer("⏳ ඔයා දැනටමත් request කරලා තියෙන්නේ! උඩ message එකට reply කරන්න.", alert=True)
+            await event.answer("⏳ ඔයා දැනටමත් request කරලා තියෙන්නේ! Bank details chat එකේ බලන්න..", alert=True)
             return
 
         auto_pilot_on = await is_auto_pilot_enabled()
