@@ -685,13 +685,16 @@ async def build_control_panel():
     return text, buttons
 
 
-async def schedule_delete(chat_id: int, message_ids: list, hours: int):
+async def schedule_delete(chat_id: int, message_ids: list, hours: int, unlock_bank_user_id: int = None):
     delete_at = datetime.now(timezone.utc) + timedelta(hours=hours)
-    await del_queue_col.insert_one({
+    doc = {
         "chat_id": chat_id,
         "message_ids": message_ids,
         "delete_at": delete_at
-    })
+    }
+    if unlock_bank_user_id:
+        doc["unlock_bank_user_id"] = int(unlock_bank_user_id)
+    await del_queue_col.insert_one(doc)
 
 
 async def schedule_payment_reminder(user_id: int, hours: int = 6):
@@ -797,16 +800,18 @@ def is_closing_message(text: str) -> bool:
 
 
 def is_explicit_bank_re_request(text: str) -> bool:
-    """True ONLY when the user explicitly asks to see the bank account details/number."""
+    """True when the user asks to see the bank account details/number."""
     if not text:
         return False
     low = text.lower().strip()
     bank_phrases = (
-        "acc no", "account no", "account number", "account details", "account detail",
+        "acc no", "ac no", "account no", "account number", "ac number", "acc number",
+        "account details", "account detail", "ac details", "acc details",
         "bank detail", "bank details", "payment detail", "payment details",
-        "acc eka", "account eka", "bank eka", "slip eka danna acc", "details danna",
-        "details ewanna", "details denna", "deteiis", "detalis", "koo details",
-        "koo acc", "bank acc", "acc number", "acc no denn", "acc no dann"
+        "acc eka", "ac eka", "account eka", "bank eka", "slip eka danna acc",
+        "details danna", "details ewanna", "details denna", "details tika",
+        "deteiis", "detalis", "koo details", "koo acc", "bank acc",
+        "acc no denn", "acc no dann", "ac number dnn", "penne na", "awe nha", "awe na"
     )
     return any(p in low for p in bank_phrases)
 
@@ -866,19 +871,19 @@ async def is_user_currently_vip(user_id: int) -> bool:
 
 async def send_bank_details_to_user(target_id: int, force_resend: bool = False) -> bool:
     """
-    Sends bank details safely with 1-hour auto-delete, hard duplicate lock (unless force_resend=True),
-    and syncs the action directly into chat_history so AI always remembers it.
+    Sends bank details safely with 1-hour auto-delete.
+    Duplicate lock stays active ONLY while the bank details message is still visible (1 hour),
+    and automatically unlocks when the 1h auto-delete runs (or if force_resend=True).
     """
     now = datetime.now(timezone.utc)
-    user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1, "awaiting_slip": 1}) or {}
+    user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1, "bank_msg_visible": 1}) or {}
 
     if not force_resend:
-        if user_doc.get("awaiting_slip", False):
-            return False
         last_bank = user_doc.get("last_bank_sent")
         if last_bank and last_bank.tzinfo is None:
             last_bank = last_bank.replace(tzinfo=timezone.utc)
-        if last_bank and (now - last_bank) < timedelta(minutes=30):
+        still_within_1h = bool(last_bank and (now - last_bank) < timedelta(hours=1))
+        if user_doc.get("bank_msg_visible", False) and still_within_1h:
             return False
 
     bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
@@ -889,14 +894,15 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         parse_mode="md",
         noforwards=True
     )
-    # 1-hour auto-delete for bank details
-    await schedule_delete(target_id, [sent_bank.id], hours=1)
+    # 1-hour auto-delete for bank details + auto unlock bank lock on deletion
+    await schedule_delete(target_id, [sent_bank.id], hours=1, unlock_bank_user_id=target_id)
     await schedule_payment_reminder(target_id, hours=6)
     await users_col.update_one(
         {"_id": target_id},
         {"$set": {
             "awaiting_buy_confirm": False,
             "awaiting_slip": True,
+            "bank_msg_visible": True,
             "slip_confirmed": False,
             "last_bank_sent": now
         }},
@@ -1203,11 +1209,12 @@ async def classify_uploaded_image(msg) -> dict:
 async def generate_gemini_reply(user_message: str, user_doc: dict):
     """
     Calls Google Gemini Free API with full real-time conversation timeline inspection,
-    user state awareness, script enforcement, and hardcoded action triggers.
+    1-hour bank visibility state, retry with backoff on rate limits, and silent failure.
     """
     if not GEMINI_API_KEY or not user_message:
         return None
 
+    now = datetime.now(timezone.utc)
     vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     ai_rules = await get_setting("ai_rules", DEFAULT_AI_RULES)
     auto_pilot_on = await is_auto_pilot_enabled()
@@ -1215,7 +1222,15 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     awaiting_slip = bool(user_doc.get("awaiting_slip", False))
     link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
     is_vip = bool(user_doc.get("is_vip", False))
-    bank_already_sent = bool(awaiting_slip or user_doc.get("last_bank_sent"))
+
+    last_bank = user_doc.get("last_bank_sent")
+    if last_bank and last_bank.tzinfo is None:
+        last_bank = last_bank.replace(tzinfo=timezone.utc)
+    bank_currently_visible = bool(
+        user_doc.get("bank_msg_visible", False)
+        and last_bank
+        and (now - last_bank) < timedelta(hours=1)
+    )
     script_hint = detect_script_hint(user_message)
     history_summary = format_history_summary(user_doc)
 
@@ -1229,9 +1244,10 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "- NEVER write bank account numbers or URLs/links inside your text reply.\n\n"
         "STRICT ACTION & MEMORY RULES:\n"
         "- Inspect CONVERSATION TIMELINE and LIVE STATE carefully before setting any action flag.\n"
-        "- bank_already_sent=" + str(bank_already_sent) + ":\n"
-        "  - If bank_already_sent=True: DO NOT set send_bank=true for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other bank questions ('wena bank nadda'). Set send_bank=true ONLY if the user explicitly asks to see the account number/details again.\n"
-        "  - If bank_already_sent=False: Set send_bank=true ONLY when the user explicitly asks for bank/account details OR clearly confirms they want to pay via bank transfer.\n"
+        "- bank_currently_visible=" + str(bank_currently_visible) + " (Note: Bank details auto-delete after 1 hour for security!):\n"
+        "  - If bank_currently_visible=True: DO NOT set send_bank=true for status updates ('danagamn', 'dneo dnn', 'ok wait', 'hari dannam') or other bank questions ('wena bank nadda'). Set send_bank=true ONLY if the user explicitly says they can't see it or asks to re-send.\n"
+        "  - If bank_currently_visible=False: Set send_bank=true whenever the user asks for bank/account details ('ac number dnn', 'details tika dpn', 'bank details', etc.) OR confirms they want to pay via bank transfer.\n"
+        "- NEVER write 'menna account details tika' or 'man ayeth details tika dannm' unless you are setting send_bank=true!\n"
         "- send_star_link=true ONLY IF the user directly asks to pay via Telegram Stars in their own words (e.g., 'star payment kohomada', 'stars walin barida', 'star link denna'). NEVER set send_star_link=true just because the user forwarded/pasted our channel promo post that lists 'Telegram Star Payment'!\n"
         "- CRITICAL ANTI-FAKE RULE: You CANNOT verify bank transfers without a slip image/PDF, and you CANNOT send a VIP link in your text! NEVER write 'check kala' or 'menna VIP link eka' unless link_already_sent=True!\n"
         "- If the user says they paid WITHOUT a slip (e.g., 'slip ewanna widiyak na', 'check karala balanna', 'salli damma slip na', gives sender name/time instead of a slip image/PDF): set needs_manual_check=true and tell them honestly that without a slip (Photo/PDF) it won't auto-send, so the admin will check the bank manually and send the link soon.\n"
@@ -1243,7 +1259,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         "- send_proofs=true IF user asks for payment proofs.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
-        f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_already_sent={bank_already_sent}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
+        f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_currently_visible={bank_currently_visible}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
         f"REAL-TIME CONVERSATION TIMELINE:\n{history_summary}\n\n"
         'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "needs_link_help": false, "needs_manual_check": false}'
     )
@@ -1273,55 +1289,58 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     ]
 
     async with ClientSession() as session:
-        for model_name in models:
-            url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
-            gen_config = {
-                "temperature": 0.4,
-                "maxOutputTokens": 220
-            }
-            if not model_name.startswith("gemma"):
-                gen_config["responseMimeType"] = "application/json"
+        for attempt in range(2):
+            if attempt == 1:
+                await asyncio.sleep(3.5)
+            for model_name in models:
+                url = f"{GEMINI_BASE_URL}/{model_name}:generateContent?key={GEMINI_API_KEY}"
+                gen_config = {
+                    "temperature": 0.4,
+                    "maxOutputTokens": 220
+                }
+                if not model_name.startswith("gemma"):
+                    gen_config["responseMimeType"] = "application/json"
 
-            payload = {
-                "systemInstruction": {
-                    "parts": [{"text": system_prompt}]
-                },
-                "contents": contents,
-                "generationConfig": gen_config
-            }
+                payload = {
+                    "systemInstruction": {
+                        "parts": [{"text": system_prompt}]
+                    },
+                    "contents": contents,
+                    "generationConfig": gen_config
+                }
 
-            try:
-                async with session.post(url, json=payload, timeout=20) as resp:
-                    if resp.status == 429:
-                        logger.warning(f"Gemini ({model_name}) 429 Rate Limit - switching model...")
-                        continue
-                    if resp.status != 200:
-                        err_txt = await resp.text()
-                        logger.warning(f"Gemini ({model_name}) HTTP {resp.status}: {err_txt[:150]}")
-                        continue
-                    data = await resp.json()
+                try:
+                    async with session.post(url, json=payload, timeout=20) as resp:
+                        if resp.status == 429:
+                            logger.warning(f"Gemini ({model_name}) [try {attempt+1}] 429 Rate Limit - switching model...")
+                            continue
+                        if resp.status != 200:
+                            err_txt = await resp.text()
+                            logger.warning(f"Gemini ({model_name}) [try {attempt+1}] HTTP {resp.status}: {err_txt[:150]}")
+                            continue
+                        data = await resp.json()
 
-                raw_text = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                parsed = extract_json_object(raw_text)
-                if isinstance(parsed, dict) and parsed.get("reply"):
-                    return {
-                        "reply": str(parsed.get("reply", "")).strip(),
-                        "send_bank": bool(parsed.get("send_bank", False)),
-                        "send_star_link": bool(parsed.get("send_star_link", False)),
-                        "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
-                        "send_samples": bool(parsed.get("send_samples", False)),
-                        "send_proofs": bool(parsed.get("send_proofs", False)),
-                        "needs_link_help": bool(parsed.get("needs_link_help", False)),
-                        "needs_manual_check": bool(parsed.get("needs_manual_check", False))
-                    }
-            except Exception as e:
-                logger.warning(f"Gemini ({model_name}) error: {e}")
+                    raw_text = (
+                        data.get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [{}])[0]
+                        .get("text", "")
+                        .strip()
+                    )
+                    parsed = extract_json_object(raw_text)
+                    if isinstance(parsed, dict) and parsed.get("reply"):
+                        return {
+                            "reply": str(parsed.get("reply", "")).strip(),
+                            "send_bank": bool(parsed.get("send_bank", False)),
+                            "send_star_link": bool(parsed.get("send_star_link", False)),
+                            "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
+                            "send_samples": bool(parsed.get("send_samples", False)),
+                            "send_proofs": bool(parsed.get("send_proofs", False)),
+                            "needs_link_help": bool(parsed.get("needs_link_help", False)),
+                            "needs_manual_check": bool(parsed.get("needs_manual_check", False))
+                        }
+                except Exception as e:
+                    logger.warning(f"Gemini ({model_name}) [try {attempt+1}] error: {e}")
 
     return None
 
@@ -1951,32 +1970,85 @@ async def callback_handler(event):
             ids_part = data.replace("req_pay_proofs_", "", 1)
             await delete_proof_album_ids(user_id, ids_part)
 
+        if await is_user_currently_vip(user_id):
+            await event.answer("👑 ඔයා දැනටමත් VIP member කෙනෙක්!", alert=True)
+            return
+
+        now = datetime.now(timezone.utc)
+        u_doc = await users_col.find_one(
+            {"_id": user_id},
+            {"last_req_pay_at": 1, "last_bank_sent": 1, "bank_msg_visible": 1, "buy_q_asked": 1, "chat_history": 1}
+        ) or {}
+
+        last_req = u_doc.get("last_req_pay_at")
+        if last_req and last_req.tzinfo is None:
+            last_req = last_req.replace(tzinfo=timezone.utc)
+        last_bank = u_doc.get("last_bank_sent")
+        if last_bank and last_bank.tzinfo is None:
+            last_bank = last_bank.replace(tzinfo=timezone.utc)
+
+        if (last_req and (now - last_req) < timedelta(hours=1)) or (
+            u_doc.get("bank_msg_visible", False) and last_bank and (now - last_bank) < timedelta(hours=1)
+        ):
+            await event.answer("⏳ ඔයා දැනටමත් request කරලා තියෙන්නේ! උඩ message එකට reply කරන්න.", alert=True)
+            return
+
         auto_pilot_on = await is_auto_pilot_enabled()
         user_link = format_user_link(sender)
+
+        # Check if user was already asked Q1/Q2 earlier (either via flag or existing chat history)
+        already_asked_before = bool(
+            u_doc.get("buy_q_asked", False)
+            or any(BUY_Q1_TEXT in (t.get("text") or "") for t in (u_doc.get("chat_history") or []))
+            or last_bank is not None
+        )
 
         if auto_pilot_on:
             await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
 
-            await users_col.update_one(
-                {"_id": user_id},
-                {"$set": {"awaiting_buy_confirm": True}},
-                upsert=True
-            )
-            await append_chat_history(user_id, "model", f"{BUY_Q1_TEXT} {BUY_Q2_TEXT}")
+            if already_asked_before:
+                # Never repeat duplicate Q1/Q2 questions — send Bank Details directly!
+                await users_col.update_one(
+                    {"_id": user_id},
+                    {"$set": {"last_req_pay_at": now, "buy_q_asked": True}},
+                    upsert=True
+                )
+                sent_now = await send_bank_details_to_user(user_id, force_resend=True)
+                if sent_now:
+                    direct_txt = "Ela mchn, menna account details tika, payment eka karala slip eka ewanna."
+                    await bot.send_message(user_id, direct_txt)
+                    await append_chat_history(user_id, "model", direct_txt)
+                    admin_notif = (
+                        f"🏦 **Bank Details Sent (Returning Request)** • {user_link}\n"
+                        f"└ ⚡ Skipped duplicate Q1/Q2 & sent Bank Details directly"
+                    )
+                    admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
+                    await msg_map_col.insert_one({
+                        "admin_msg_id": admin_msg.id,
+                        "user_id": user_id,
+                        "created_at": now
+                    })
+            else:
+                await users_col.update_one(
+                    {"_id": user_id},
+                    {"$set": {"awaiting_buy_confirm": True, "last_req_pay_at": now, "buy_q_asked": True}},
+                    upsert=True
+                )
+                await append_chat_history(user_id, "model", f"{BUY_Q1_TEXT} {BUY_Q2_TEXT}")
 
-            admin_notif = (
-                f"🔔 **New Payment Request** • {user_link}\n"
-                f"├ 🤖 Q1: {BUY_Q1_TEXT}\n"
-                f"└ 🤖 Q2: {BUY_Q2_TEXT}"
-            )
-            admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
-            await msg_map_col.insert_one({
-                "admin_msg_id": admin_msg.id,
-                "user_id": user_id,
-                "created_at": datetime.now(timezone.utc)
-            })
+                admin_notif = (
+                    f"🔔 **New Payment Request** • {user_link}\n"
+                    f"├ 🤖 Q1: {BUY_Q1_TEXT}\n"
+                    f"└ 🤖 Q2: {BUY_Q2_TEXT}"
+                )
+                admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
+                await msg_map_col.insert_one({
+                    "admin_msg_id": admin_msg.id,
+                    "user_id": user_id,
+                    "created_at": now
+                })
 
-            asyncio.create_task(send_human_buy_questions(user_id))
+                asyncio.create_task(send_human_buy_questions(user_id))
         else:
             await event.edit(REQUEST_SENT_TEXT, buttons=[[Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
             admin_notif = (
@@ -1989,11 +2061,16 @@ async def callback_handler(event):
                     Button.inline(BTN_ADMIN_IGNORE, f"ignore_pay_{user_id}".encode())
                 ]
             ]
+            await users_col.update_one(
+                {"_id": user_id},
+                {"$set": {"last_req_pay_at": now}},
+                upsert=True
+            )
             admin_msg = await send_to_admin_inbox(user_id, admin_notif, buttons=admin_btns, parse_mode="md")
             await msg_map_col.insert_one({
                 "admin_msg_id": admin_msg.id,
                 "user_id": user_id,
-                "created_at": datetime.now(timezone.utc)
+                "created_at": now
             })
 
     # ---- ADMIN CANCEL & DONE MEDIA BUTTONS ----
@@ -2388,87 +2465,23 @@ async def process_merged_ai_messages(user_id: int):
             low_user = combined_text.lower().strip()
             closing_chat = is_closing_message(combined_text)
 
+            user_link = format_user_link(sender)
+
+            # If Gemini API failed/rate-limited after retry: stay completely silent to user (no dummy replies)
             if not ai_result or not ai_result.get("reply"):
-                if is_vip or link_already_sent:
-                    ai_result = {
-                        "reply": "Link eka wada nathnam poddak inna mchn, admin check karala aluth link ekak ewannam.",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "needs_link_help": True
-                    }
-                elif closing_chat:
-                    ai_result = {
-                        "reply": "Ela mchn.",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
-                elif "star" in low_user and len(low_user) <= 120 and "bank payment" not in low_user:
-                    ai_result = {
-                        "reply": "Ow mchn, Stars walin pay karanna puluwan.",
-                        "send_bank": False,
-                        "send_star_link": True,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
-                elif auto_pilot_on and is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent):
-                    ai_result = {
-                        "reply": "Ela mchn, menna account details tika, payment eka karala slip eka ewanna.",
-                        "send_bank": True,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
-                elif any(w in low_user for w in ("sample", "smpl", "mnwd tiyenne", "monawada thiyenne")):
-                    ai_result = {
-                        "reply": "Ela mchn, sample tika me danawa balanna.",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": True,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
-                elif "proof" in low_user:
-                    ai_result = {
-                        "reply": "Ela mchn, payment proofs tika me danawa.",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": True,
-                        "send_vip_link": False
-                    }
-                elif any(w in low_user for w in ("join", "ganna", "buy", "vip")):
-                    ai_result = {
-                        "reply": "Ela mchn, VIP Rs. 500yi, dan payment eka karanawada?",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": True,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
-                else:
-                    ai_result = {
-                        "reply": "Ow mchn kiyanna, VIP details oneda?",
-                        "send_bank": False,
-                        "send_star_link": False,
-                        "ask_buy_confirm": False,
-                        "send_samples": False,
-                        "send_proofs": False,
-                        "send_vip_link": False
-                    }
+                logger.warning(f"Gemini API failed after retry for {user_id}; staying silent to user.")
+                silent_note = await send_to_admin_inbox(
+                    user_id,
+                    f"⏳ **AI Rate-Limited (Silent)** • {user_link}\n\n└ 🤫 Kept silent instead of sending a dummy reply",
+                    reply_to=last_fwd_id,
+                    parse_mode="md"
+                )
+                await msg_map_col.insert_one({
+                    "admin_msg_id": silent_note.id,
+                    "user_id": user_id,
+                    "created_at": now
+                })
+                return
 
             reply_text = ai_result["reply"]
             if link_already_sent or is_vip or closing_chat:
@@ -2505,6 +2518,29 @@ async def process_merged_ai_messages(user_id: int):
                 else:
                     reply_text = "Slip (Photo/PDF) ekak nathuwa auto link eka yanne na mchn, man bank eka check karala link eka ewannam poddak inna."
 
+            # Detect if AI text claims it is sending bank details right now
+            bank_claim_phrases = (
+                "menna account details", "menna bank details", "account details tika",
+                "evuwa account details", "ewwa account details", "details tika dannm", "details tika ewwa"
+            )
+            ai_claimed_bank = any(p in reply_text.lower() for p in bank_claim_phrases)
+            explicit_re_req = is_explicit_bank_re_request(combined_text)
+            explicit_first_trigger = is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
+
+            actions_taken = []
+            bank_actually_sent = False
+
+            # Execute Bank Details check FIRST so AI text can NEVER falsely claim bank details were sent
+            if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link and (wants_bank or explicit_first_trigger or ai_claimed_bank):
+                bank_actually_sent = await send_bank_details_to_user(
+                    user_id,
+                    force_resend=bool(explicit_re_req or ai_claimed_bank)
+                )
+                if bank_actually_sent:
+                    actions_taken.append("🏦 Bank Details")
+                elif ai_claimed_bank:
+                    reply_text = "Uda ewala thiyena account details walata payment eka karala slip eka ewanna mchn."
+
             delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
 
@@ -2512,10 +2548,8 @@ async def process_merged_ai_messages(user_id: int):
             ai_sent_user_msg_ids = [sent_ai_msg.id] if sent_ai_msg else []
             await append_chat_history(user_id, "model", reply_text)
 
-            user_link = format_user_link(sender)
             safe_reply = clean_plain_text(reply_text)
             low_reply = reply_text.lower()
-            actions_taken = []
 
             if not (link_already_sent or is_vip or closing_chat):
                 if ask_buy_confirm or ("payment" in low_reply and "?" in low_reply):
@@ -2567,14 +2601,6 @@ async def process_merged_ai_messages(user_id: int):
                             upsert=True
                         )
                         actions_taken.append("✅ Proofs")
-
-            # 4. Strict Bank Details Send (Locked against duplicates unless explicitly re-requested)
-            explicit_re_req = is_explicit_bank_re_request(combined_text)
-            explicit_first_trigger = is_explicit_payment_yes_or_bank_req(combined_text, awaiting_buy, link_already_sent)
-            if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link and (wants_bank or explicit_first_trigger):
-                sent_now = await send_bank_details_to_user(user_id, force_resend=explicit_re_req)
-                if sent_now:
-                    actions_taken.append("🏦 Bank Details")
 
             # 5. If user already got a link (or is VIP) and reports join/link/channel issue, escalate cleanly to Admin Topic
             link_issue_tokens = (
@@ -2914,6 +2940,13 @@ async def auto_delete_worker():
                     await bot.delete_messages(chat_id, msg_ids)
                 except Exception as e:
                     logger.warning(f"Silent delete skipped for {chat_id}: {e}")
+                unlock_uid = task.get("unlock_bank_user_id")
+                if unlock_uid:
+                    await users_col.update_one(
+                        {"_id": int(unlock_uid)},
+                        {"$set": {"bank_msg_visible": False}, "$unset": {"last_req_pay_at": ""}}
+                    )
+                    logger.info(f"1h bank auto-deleted for {unlock_uid} -> bank & req_pay locks auto-unlocked.")
                 await del_queue_col.delete_one({"_id": task["_id"]})
                 await asyncio.sleep(0.1)
         except Exception as e:
