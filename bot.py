@@ -1284,8 +1284,9 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
 
     models = [
         "gemini-3.5-flash-lite",
-        "gemini-3-flash-preview",
-        "gemma-3-27b-it"
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemma-4-31b-it"
     ]
 
     async with ClientSession() as session:
