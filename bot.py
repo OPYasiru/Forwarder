@@ -101,6 +101,14 @@ DEFAULT_BOC_TEXT = (
 
 BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
+BANK_SELECT_TEXT = "🏦 **පහසු Bank එකක් select කරන්න:**"
+BANK_SELECT_BUTTONS = [
+    [
+        Button.inline("🏦 People's Bank", b"select_bank_peoples"),
+        Button.inline("🏦 BOC Bank", b"select_bank_boc")
+    ]
+]
+
 # 7. Default AI Rules / Channel Info (Adult 18+ Private VIP Channel)
 DEFAULT_AI_RULES = (
     "You are the real human owner and admin of a Sri Lankan private adult (18+ nude/NSFW) VIP Telegram channel. "
@@ -944,6 +952,26 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False, 
         upsert=True
     )
     await append_chat_history(target_id, "model", hist_label)
+    return True
+
+
+async def send_bank_select_to_user(target_id: int) -> bool:
+    """Sends the two bank selection buttons (People's Bank / BOC Bank) without exposing account numbers yet."""
+    await bot.send_message(
+        target_id,
+        BANK_SELECT_TEXT,
+        buttons=BANK_SELECT_BUTTONS,
+        parse_mode="md"
+    )
+    await users_col.update_one(
+        {"_id": target_id},
+        {"$set": {
+            "awaiting_buy_confirm": False,
+            "last_bank_select_sent": datetime.now(timezone.utc)
+        }},
+        upsert=True
+    )
+    await append_chat_history(target_id, "model", "(Sent Bank Selection Buttons: People's Bank / BOC Bank)")
     return True
 
 
@@ -2050,14 +2078,11 @@ async def callback_handler(event):
                     {"$set": {"last_req_pay_at": now, "buy_q_asked": True}},
                     upsert=True
                 )
-                sent_now = await send_bank_details_to_user(user_id, force_resend=True)
+                sent_now = await send_bank_select_to_user(user_id)
                 if sent_now:
-                    direct_txt = "Ela mchn, menna account details tika, payment eka karala slip eka ewanna."
-                    await bot.send_message(user_id, direct_txt)
-                    await append_chat_history(user_id, "model", direct_txt)
                     admin_notif = (
-                        f"🏦 **Bank Details Sent (Returning Request)** • {user_link}\n"
-                        f"└ ⚡ Skipped duplicate Q1/Q2 & sent Bank Details directly"
+                        f"🏦 **Bank Select Sent (Returning Request)** • {user_link}\n"
+                        f"└ ⚡ Skipped duplicate Q1/Q2 & sent Bank Select buttons"
                     )
                     admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
                     await msg_map_col.insert_one({
@@ -2217,6 +2242,29 @@ async def callback_handler(event):
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
         )
+
+    elif data in ("select_bank_peoples", "select_bank_boc"):
+        bank_type = "boc" if data == "select_bank_boc" else "peoples"
+        bank_label = "BOC Bank" if bank_type == "boc" else "People's Bank"
+        await event.answer(f"{bank_label} selected ✅")
+        try:
+            await event.edit(f"✅ **{bank_label} selected.**", parse_mode="md")
+        except Exception:
+            pass
+
+        sent_ok = await send_bank_details_to_user(user_id, force_resend=True, bank_type=bank_type)
+        if sent_ok:
+            user_link = format_user_link(sender)
+            admin_notif = (
+                f"🏦 **Bank Details Sent ({bank_label})** • {user_link}\n"
+                f"└ ✅ User selected **{bank_label}**"
+            )
+            admin_msg = await send_to_admin_inbox(user_id, admin_notif, parse_mode="md")
+            await msg_map_col.insert_one({
+                "admin_msg_id": admin_msg.id,
+                "user_id": user_id,
+                "created_at": datetime.now(timezone.utc)
+            })
 
     # ---- ADMIN APPROVAL BUTTONS ----
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
@@ -2597,7 +2645,7 @@ async def process_merged_ai_messages(user_id: int):
             wants_peoples_explicit = any(k in low_user for k in ("peoples", "people's", "peopls", "piples"))
             bank_visible_now = bool(user_doc.get("bank_msg_visible", False))
 
-            # Execute Bank Details check FIRST so AI text can NEVER falsely claim bank details were sent
+            # Execute Bank Details / Bank Select check FIRST so AI text can NEVER falsely claim bank details were sent
             if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link:
                 if wants_boc:
                     bank_actually_sent = await send_bank_details_to_user(
@@ -2607,16 +2655,23 @@ async def process_merged_ai_messages(user_id: int):
                     )
                     if bank_actually_sent:
                         actions_taken.append("🏦 BOC Bank Details")
-                elif wants_bank or wants_peoples_explicit or explicit_first_trigger or ai_claimed_bank or (not bank_visible_now and explicit_re_req):
+                elif wants_peoples_explicit:
                     bank_actually_sent = await send_bank_details_to_user(
                         user_id,
-                        force_resend=bool(wants_peoples_explicit or explicit_re_req or ai_claimed_bank or not bank_visible_now),
+                        force_resend=True,
                         bank_type="peoples"
                     )
                     if bank_actually_sent:
                         actions_taken.append("🏦 People's Bank Details")
-                    elif ai_claimed_bank:
-                        reply_text = "Uda ewala thiyena account details walata payment eka karala slip eka ewanna mchn."
+                elif wants_bank or explicit_first_trigger or ai_claimed_bank or (not bank_visible_now and explicit_re_req):
+                    if bank_visible_now and not explicit_re_req:
+                        if ai_claimed_bank:
+                            reply_text = "Uda ewala thiyena account details walata payment eka karala slip eka ewanna mchn."
+                    else:
+                        sent_sel = await send_bank_select_to_user(user_id)
+                        if sent_sel:
+                            bank_actually_sent = True
+                            actions_taken.append("🏦 Sent Bank Select Buttons")
 
             delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
