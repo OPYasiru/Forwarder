@@ -101,7 +101,7 @@ DEFAULT_BOC_TEXT = (
 
 BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
-BANK_SELECT_TEXT = "🏦 **පහසු Bank එකක් select කරන්න:**"
+BANK_SELECT_TEXT = "💵 **පහසු Bank එකක් select කරන්න:**"
 BANK_SELECT_BUTTONS = [
     [
         Button.inline("🏦 People's Bank", b"select_bank_peoples"),
