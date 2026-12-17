@@ -2148,7 +2148,7 @@ async def callback_handler(event):
             [Button.inline("🔙 Back", b"refresh_panel")]
         ]
         await event.edit(
-            "🏦 **Bank Details Settings**\n\nවෙනස් කරන්න ඕනෙ bank එක තෝරන්න:",
+            "🏦 **Bank Details Settings**\n",
             buttons=bank_menu_btns,
             parse_mode="md"
         )
