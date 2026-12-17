@@ -820,9 +820,15 @@ def is_explicit_bank_re_request(text: str) -> bool:
         "acc eka", "ac eka", "account eka", "bank eka", "slip eka danna acc",
         "details danna", "details ewanna", "details denna", "details tika",
         "deteiis", "detalis", "koo details", "koo acc", "bank acc",
-        "acc no denn", "acc no dann", "ac number dnn", "penne na", "awe nha", "awe na"
+        "acc no denn", "acc no dann", "ac number dnn", "penne na", "awe nha", "awe na",
+        "peoples", "people's", "peoples bank", "people's bank", "peoples eka", "peoples acc",
+        "peopls", "piples"
     )
-    return any(p in low for p in bank_phrases)
+    if any(p in low for p in bank_phrases):
+        return True
+    if low in ("ko", "koo", "ko?", "koo?", "ko details", "koo details"):
+        return True
+    return False
 
 
 def is_explicit_boc_request(text: str) -> bool:
@@ -2148,7 +2154,7 @@ async def callback_handler(event):
             [Button.inline("🔙 Back", b"refresh_panel")]
         ]
         await event.edit(
-            "🏦 **Bank Details Settings**\n",
+            "🏦 **Bank Details Settings**\n\nවෙනස් කරන්න ඕනෙ bank එක තෝරන්න:",
             buttons=bank_menu_btns,
             parse_mode="md"
         )
@@ -2575,7 +2581,9 @@ async def process_merged_ai_messages(user_id: int):
             # Detect if AI text claims it is sending bank details right now
             bank_claim_phrases = (
                 "menna account details", "menna bank details", "account details tika",
-                "evuwa account details", "ewwa account details", "details tika dannm", "details tika ewwa"
+                "evuwa account details", "ewwa account details", "details tika dannm", "details tika ewwa",
+                "menna people's bank", "menna peoples bank", "people's bank details", "peoples bank details",
+                "menna boc", "boc details tika", "boc bank details"
             )
             ai_claimed_bank = any(p in reply_text.lower() for p in bank_claim_phrases)
             explicit_re_req = is_explicit_bank_re_request(combined_text)
@@ -2584,8 +2592,9 @@ async def process_merged_ai_messages(user_id: int):
             actions_taken = []
             bank_actually_sent = False
 
-            # Detect BOC request (secondary bank)
+            # Detect BOC request (secondary bank) or explicit People's Bank switch
             wants_boc = bool(ai_result.get("send_boc_bank", False) or is_explicit_boc_request(combined_text))
+            wants_peoples_explicit = any(k in low_user for k in ("peoples", "people's", "peopls", "piples"))
             bank_visible_now = bool(user_doc.get("bank_msg_visible", False))
 
             # Execute Bank Details check FIRST so AI text can NEVER falsely claim bank details were sent
@@ -2598,10 +2607,10 @@ async def process_merged_ai_messages(user_id: int):
                     )
                     if bank_actually_sent:
                         actions_taken.append("🏦 BOC Bank Details")
-                elif wants_bank or explicit_first_trigger or ai_claimed_bank or (not bank_visible_now and explicit_re_req):
+                elif wants_bank or wants_peoples_explicit or explicit_first_trigger or ai_claimed_bank or (not bank_visible_now and explicit_re_req):
                     bank_actually_sent = await send_bank_details_to_user(
                         user_id,
-                        force_resend=bool(explicit_re_req or ai_claimed_bank or not bank_visible_now),
+                        force_resend=bool(wants_peoples_explicit or explicit_re_req or ai_claimed_bank or not bank_visible_now),
                         bank_type="peoples"
                     )
                     if bank_actually_sent:
