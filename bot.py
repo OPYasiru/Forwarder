@@ -86,11 +86,20 @@ DEFAULT_VIP_TEXT = (
 
 # 6. Default Bank Details
 DEFAULT_BANK_TEXT = (
-    "**Payment Details**\n"
-    "Bank: XXXX\n"
+    "**Payment Details (People's Bank)**\n"
+    "Bank: People's Bank\n"
     "Acc No: XXXXXXXX\n"
     "Name: XXXX"
 )
+
+DEFAULT_BOC_TEXT = (
+    "**Payment Details (BOC Bank)**\n"
+    "Bank: BOC Bank\n"
+    "Acc No: XXXXXXXX\n"
+    "Name: XXXX"
+)
+
+BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
 # 7. Default AI Rules / Channel Info (Adult 18+ Private VIP Channel)
 DEFAULT_AI_RULES = (
@@ -114,7 +123,7 @@ DEFAULT_AI_RULES = (
     "Channel & Payment Facts (Ground Truth):\n"
     "- VIP Package: Rs. 500/- fixed one-time fee for Lifetime Access to our private 18+ adult/nude channel (2500+ direct videos/photos, no link ads, daily updates, save & forward allowed, ban recovery guarantee).\n"
     "- Accepted Payment Methods (ONLY these 2):\n"
-    "  1. Local Bank Transfer to our ONE Peoples Bank account (no other Sri Lankan banks, no eZ Cash, no Binance/crypto — they can transfer from any bank app to this Peoples Bank account).\n"
+    "  1. Local Bank Transfer: Primary is our People's Bank account. Secondary is our BOC Bank account (only mention or send BOC via send_boc_bank=true if the user specifically asks for BOC or another bank account). No eZ Cash, no Binance/crypto.\n"
     "  2. Telegram Stars Payment: ONLY if a user directly asks to pay via Telegram Stars in their own words ('star payment kohomada', 'stars walin barida', 'star link denna'), set send_star_link=true and DO NOT trigger bank details. NEVER trigger Star payment just because they forwarded our promo post.\n\n"
     "Strict Bank Details Action Rule:\n"
     "- Check the chat history first:\n"
@@ -816,6 +825,19 @@ def is_explicit_bank_re_request(text: str) -> bool:
     return any(p in low for p in bank_phrases)
 
 
+def is_explicit_boc_request(text: str) -> bool:
+    """True when the user specifically asks for BOC or another bank account."""
+    if not text:
+        return False
+    low = text.lower().strip()
+    boc_phrases = (
+        "boc", "bank of ceylon", "wena bank", "wena acc", "wena account",
+        "anith bank", "another bank", "other bank", "boc eka", "boc acc",
+        "boc account", "boc number", "boc details", "boc nadda", "වෙන බැංකු"
+    )
+    return any(p in low for p in boc_phrases)
+
+
 def is_explicit_payment_yes_or_bank_req(text: str, awaiting_buy: bool, link_already_sent: bool) -> bool:
     """
     Returns True ONLY when the user has NOT already been given a VIP invite link,
@@ -869,11 +891,12 @@ async def is_user_currently_vip(user_id: int) -> bool:
     return False
 
 
-async def send_bank_details_to_user(target_id: int, force_resend: bool = False) -> bool:
+async def send_bank_details_to_user(target_id: int, force_resend: bool = False, bank_type: str = "peoples") -> bool:
     """
-    Sends bank details safely with 1-hour auto-delete.
+    Sends bank details safely with 1-hour auto-expire edit.
+    bank_type: "peoples" (primary) | "boc" (secondary).
     Duplicate lock stays active ONLY while the bank details message is still visible (1 hour),
-    and automatically unlocks when the 1h auto-delete runs (or if force_resend=True).
+    and automatically unlocks when the 1h auto-expire edit runs (or if force_resend=True).
     """
     now = datetime.now(timezone.utc)
     user_doc = await users_col.find_one({"_id": target_id}, {"last_bank_sent": 1, "bank_msg_visible": 1}) or {}
@@ -886,7 +909,13 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         if user_doc.get("bank_msg_visible", False) and still_within_1h:
             return False
 
-    bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+    if bank_type == "boc":
+        bank_text = await get_setting("boc_bank_text", DEFAULT_BOC_TEXT)
+        hist_label = "(Sent BOC Bank Account Details Block to User)"
+    else:
+        bank_text = await get_setting("bank_text", DEFAULT_BANK_TEXT)
+        hist_label = "(Sent People's Bank Account Details Block to User)"
+
     full_bank_msg = f"{bank_text}\n\n{BANK_SLIP_INSTRUCTION}"
     sent_bank = await bot.send_message(
         target_id,
@@ -894,7 +923,7 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         parse_mode="md",
         noforwards=True
     )
-    # 1-hour auto-delete for bank details + auto unlock bank lock on deletion
+    # 1-hour auto-expire edit for bank details + auto unlock bank lock on expire
     await schedule_delete(target_id, [sent_bank.id], hours=1, unlock_bank_user_id=target_id)
     await schedule_payment_reminder(target_id, hours=6)
     await users_col.update_one(
@@ -908,7 +937,7 @@ async def send_bank_details_to_user(target_id: int, force_resend: bool = False) 
         }},
         upsert=True
     )
-    await append_chat_history(target_id, "model", "(Sent Bank Account Details Block to User)")
+    await append_chat_history(target_id, "model", hist_label)
     return True
 
 
@@ -1261,7 +1290,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
         f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_currently_visible={bank_currently_visible}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
         f"REAL-TIME CONVERSATION TIMELINE:\n{history_summary}\n\n"
-        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "needs_link_help": false, "needs_manual_check": false}'
+        'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_boc_bank": false, "send_star_link": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "needs_link_help": false, "needs_manual_check": false}'
     )
 
     raw_history = list(user_doc.get("chat_history", [])[-25:])
@@ -1333,6 +1362,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                         return {
                             "reply": str(parsed.get("reply", "")).strip(),
                             "send_bank": bool(parsed.get("send_bank", False)),
+                            "send_boc_bank": bool(parsed.get("send_boc_bank", False)),
                             "send_star_link": bool(parsed.get("send_star_link", False)),
                             "ask_buy_confirm": bool(parsed.get("ask_buy_confirm", False)),
                             "send_samples": bool(parsed.get("send_samples", False)),
@@ -2111,11 +2141,34 @@ async def callback_handler(event):
         )
 
     elif user_id == ADMIN_ID and data == "panel_bank_details":
+        await event.answer()
+        bank_menu_btns = [
+            [Button.inline("🏦 People's Bank (Primary)", b"edit_bank_peoples")],
+            [Button.inline("🏦 BOC Bank (Secondary)", b"edit_bank_boc")],
+            [Button.inline("🔙 Back", b"refresh_panel")]
+        ]
+        await event.edit(
+            "🏦 **Bank Details Settings**\n\nවෙනස් කරන්න ඕනෙ bank එක තෝරන්න:",
+            buttons=bank_menu_btns,
+            parse_mode="md"
+        )
+
+    elif user_id == ADMIN_ID and data == "edit_bank_peoples":
         admin_input_mode = "bank"
         curr = await get_setting("bank_text", DEFAULT_BANK_TEXT)
         await event.answer()
         await event.respond(
-            f"🏦 **Current Bank Details:**\n{curr}\n\n✏️ Send the new **Bank Details** text now:",
+            f"🏦 **Current People's Bank Details (Primary):**\n{curr}\n\n✏️ Send the new **People's Bank Details** text now:",
+            buttons=CANCEL_INPUT_BUTTONS,
+            parse_mode="md"
+        )
+
+    elif user_id == ADMIN_ID and data == "edit_bank_boc":
+        admin_input_mode = "boc"
+        curr = await get_setting("boc_bank_text", DEFAULT_BOC_TEXT)
+        await event.answer()
+        await event.respond(
+            f"🏦 **Current BOC Bank Details (Secondary):**\n{curr}\n\n✏️ Send the new **BOC Bank Details** text now:",
             buttons=CANCEL_INPUT_BUTTONS,
             parse_mode="md"
         )
@@ -2531,16 +2584,30 @@ async def process_merged_ai_messages(user_id: int):
             actions_taken = []
             bank_actually_sent = False
 
+            # Detect BOC request (secondary bank)
+            wants_boc = bool(ai_result.get("send_boc_bank", False) or is_explicit_boc_request(combined_text))
+            bank_visible_now = bool(user_doc.get("bank_msg_visible", False))
+
             # Execute Bank Details check FIRST so AI text can NEVER falsely claim bank details were sent
-            if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link and (wants_bank or explicit_first_trigger or ai_claimed_bank):
-                bank_actually_sent = await send_bank_details_to_user(
-                    user_id,
-                    force_resend=bool(explicit_re_req or ai_claimed_bank)
-                )
-                if bank_actually_sent:
-                    actions_taken.append("🏦 Bank Details")
-                elif ai_claimed_bank:
-                    reply_text = "Uda ewala thiyena account details walata payment eka karala slip eka ewanna mchn."
+            if auto_pilot_on and not link_already_sent and not is_vip and not wants_star_link:
+                if wants_boc:
+                    bank_actually_sent = await send_bank_details_to_user(
+                        user_id,
+                        force_resend=True,
+                        bank_type="boc"
+                    )
+                    if bank_actually_sent:
+                        actions_taken.append("🏦 BOC Bank Details")
+                elif wants_bank or explicit_first_trigger or ai_claimed_bank or (not bank_visible_now and explicit_re_req):
+                    bank_actually_sent = await send_bank_details_to_user(
+                        user_id,
+                        force_resend=bool(explicit_re_req or ai_claimed_bank or not bank_visible_now),
+                        bank_type="peoples"
+                    )
+                    if bank_actually_sent:
+                        actions_taken.append("🏦 People's Bank Details")
+                    elif ai_claimed_bank:
+                        reply_text = "Uda ewala thiyena account details walata payment eka karala slip eka ewanna mchn."
 
             delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
@@ -2769,9 +2836,18 @@ async def private_message_router(event):
                 if event.text:
                     await set_setting("bank_text", event.text.strip())
                     admin_input_mode = None
-                    await event.reply("✅ Bank Details updated!")
+                    await event.reply("✅ People's Bank Details updated!")
                 else:
-                    await event.reply("⚠️ Please send text for Bank Details:", buttons=CANCEL_INPUT_BUTTONS)
+                    await event.reply("⚠️ Please send text for People's Bank Details:", buttons=CANCEL_INPUT_BUTTONS)
+                return
+
+            if mode == "boc":
+                if event.text:
+                    await set_setting("boc_bank_text", event.text.strip())
+                    admin_input_mode = None
+                    await event.reply("✅ BOC Bank Details updated!")
+                else:
+                    await event.reply("⚠️ Please send text for BOC Bank Details:", buttons=CANCEL_INPUT_BUTTONS)
                 return
 
             if mode == "rules":
@@ -2937,17 +3013,27 @@ async def auto_delete_worker():
             async for task in cursor:
                 chat_id = task["chat_id"]
                 msg_ids = task["message_ids"]
-                try:
-                    await bot.delete_messages(chat_id, msg_ids)
-                except Exception as e:
-                    logger.warning(f"Silent delete skipped for {chat_id}: {e}")
                 unlock_uid = task.get("unlock_bank_user_id")
                 if unlock_uid:
+                    for mid in msg_ids:
+                        try:
+                            await bot.edit_message(chat_id, mid, BANK_EXPIRED_NOTICE, parse_mode="md")
+                        except Exception as e:
+                            logger.warning(f"Bank expire edit failed for {chat_id}/{mid}, deleting instead: {e}")
+                            try:
+                                await bot.delete_messages(chat_id, [mid])
+                            except Exception:
+                                pass
                     await users_col.update_one(
                         {"_id": int(unlock_uid)},
                         {"$set": {"bank_msg_visible": False}, "$unset": {"last_req_pay_at": ""}}
                     )
-                    logger.info(f"1h bank auto-deleted for {unlock_uid} -> bank & req_pay locks auto-unlocked.")
+                    logger.info(f"1h bank auto-expired (edited) for {unlock_uid} -> bank & req_pay locks auto-unlocked.")
+                else:
+                    try:
+                        await bot.delete_messages(chat_id, msg_ids)
+                    except Exception as e:
+                        logger.warning(f"Silent delete skipped for {chat_id}: {e}")
                 await del_queue_col.delete_one({"_id": task["_id"]})
                 await asyncio.sleep(0.1)
         except Exception as e:
