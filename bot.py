@@ -101,7 +101,7 @@ DEFAULT_BOC_TEXT = (
 
 BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
-BANK_SELECT_TEXT = "💵 **පහසු Bank එකක් select කරන්න:**"
+BANK_SELECT_TEXT = "🏦 **පහසු Bank එකක් select කරන්න:**"
 BANK_SELECT_BUTTONS = [
     [
         Button.inline("🏦 People's Bank", b"select_bank_peoples"),
@@ -2672,13 +2672,17 @@ async def process_merged_ai_messages(user_id: int):
                         if sent_sel:
                             bank_actually_sent = True
                             actions_taken.append("🏦 Sent Bank Select Buttons")
+                            # Buttons යැව්වම AI text reply එක ("menna People's Bank details...") යන එක නවත්වනවා
+                            reply_text = ""
 
             delay_sec = min(1.0, max(0.45, len(reply_text) * 0.018))
             await asyncio.sleep(delay_sec)
 
-            sent_ai_msg = await bot.send_message(user_id, reply_text, parse_mode="md")
-            ai_sent_user_msg_ids = [sent_ai_msg.id] if sent_ai_msg else []
-            await append_chat_history(user_id, "model", reply_text)
+            ai_sent_user_msg_ids = []
+            if reply_text:
+                sent_ai_msg = await bot.send_message(user_id, reply_text, parse_mode="md")
+                ai_sent_user_msg_ids = [sent_ai_msg.id] if sent_ai_msg else []
+                await append_chat_history(user_id, "model", reply_text)
 
             safe_reply = clean_plain_text(reply_text)
             low_reply = reply_text.lower()
@@ -2807,11 +2811,17 @@ async def process_merged_ai_messages(user_id: int):
 
             if actions_taken:
                 actions_str = ", ".join(actions_taken)
-                log_text = (
-                    f"🤖 **AI Auto-Reply** • {user_link}\n"
-                    f"├ 💬 {safe_reply}\n"
-                    f"└ ⚡ **Actions:** {actions_str}"
-                )
+                if safe_reply:
+                    log_text = (
+                        f"🤖 **AI Auto-Reply** • {user_link}\n"
+                        f"├ 💬 {safe_reply}\n"
+                        f"└ ⚡ **Actions:** {actions_str}"
+                    )
+                else:
+                    log_text = (
+                        f"🤖 **AI Auto-Reply** • {user_link}\n"
+                        f"└ ⚡ **Actions:** {actions_str}"
+                    )
             else:
                 log_text = (
                     f"🤖 **AI Auto-Reply** • {user_link}\n"
