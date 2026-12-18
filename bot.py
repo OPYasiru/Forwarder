@@ -1738,10 +1738,28 @@ async def cmd_sendbank(event):
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
     try:
-        await send_bank_details_to_user(target_id, force_resend=True)
+        await send_bank_select_to_user(target_id)
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
-        await event.reply(f"{ADMIN_BANK_SENT_TEXT} {target_link}", parse_mode="md")
+        await event.reply(f"🏦 **Bank Select Buttons Sent** • {target_link}", parse_mode="md")
+    except Exception as e:
+        await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
+
+
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/sendsamples(?:@\w+)?$"))
+async def cmd_sendsamples(event):
+    target_id = await resolve_target_user_from_admin_event(event)
+    if not target_id:
+        await event.reply(ADMIN_REPLY_CMD_WARNING)
+        return
+    try:
+        sent_ok = await send_samples_to_user(target_id)
+        target_entity = await bot.get_entity(target_id)
+        target_link = format_user_link(target_entity)
+        if sent_ok:
+            await event.reply(f"🖼 **Samples Sent** • {target_link}", parse_mode="md")
+        else:
+            await event.reply("⚠️ No saved samples found! Add samples using `/settings` → `🖼 Samples` first.", parse_mode="md")
     except Exception as e:
         await event.reply(f"{ADMIN_DELIVERY_FAILED} {e}")
 
@@ -3178,7 +3196,8 @@ async def setup_bot_commands():
             types.BotCommand(command="start", description="Open Main Menu"),
             types.BotCommand(command="del", description="Delete Replied Message from User Chat"),
             types.BotCommand(command="settings", description="Bot Control Panel"),
-            types.BotCommand(command="sendbank", description="Send Bank Details"),
+            types.BotCommand(command="sendbank", description="Send Bank Select Buttons"),
+            types.BotCommand(command="sendsamples", description="Send Saved Samples"),
             types.BotCommand(command="sendlink", description="Send VIP Invite Link"),
             types.BotCommand(command="info", description="View User Info"),
             types.BotCommand(command="block", description="Block User"),
