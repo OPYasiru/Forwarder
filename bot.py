@@ -3058,7 +3058,7 @@ async def private_message_router(event):
 
     # ---- A. ADMIN PANEL INPUTS OR REPLYING TO A USER ----
     if sender.id == ADMIN_ID:
-        if event.text and re.match(r"^/[a-zA-Z0-9_]+(?:@\w+)?(?:\s|$)", event.text.strip()):
+        if event.text and (re.match(r"^/[a-zA-Z0-9_]+(?:@\w+)?(?:\s|$)", event.text.strip()) or event.text.strip() == "."):
             return
 
         if getattr(event.message, "action", None):
