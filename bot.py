@@ -367,6 +367,39 @@ async def get_or_create_user_topic(user_id: int, user_entity=None):
                     {"$set": {"user_id": user_id, "updated_at": datetime.now(timezone.utc)}},
                     upsert=True
                 )
+                # Send & pin Quick Action Panel at the top of the new Forum Topic
+                try:
+                    is_vip_now = bool(doc.get("is_vip", False))
+                    panel_txt = (
+                        f"⚡ **Quick Actions** • `{user_id}`\n"
+                        f"• **Status:** {'👑 VIP' if is_vip_now else '🆓 Free'}"
+                    )
+                    panel_btns = [
+                        [
+                            Button.inline("🏦 Bank", f"qa_bank_{user_id}".encode()),
+                            Button.inline("🖼 Samples", f"qa_samples_{user_id}".encode())
+                        ],
+                        [
+                            Button.inline("🔗 VIP Link", f"qa_link_{user_id}".encode()),
+                            Button.inline("👤 Info", f"qa_info_{user_id}".encode())
+                        ],
+                        [
+                            Button.inline("✅ Proofs", f"qa_proofs_{user_id}".encode())
+                        ]
+                    ]
+                    p_msg = await bot.send_message(
+                        ADMIN_GROUP_ID,
+                        panel_txt,
+                        buttons=panel_btns,
+                        reply_to=int(topic_id),
+                        parse_mode="md"
+                    )
+                    try:
+                        await bot.pin_message(ADMIN_GROUP_ID, p_msg.id, notify=False)
+                    except Exception:
+                        pass
+                except Exception as pe:
+                    logger.warning(f"Quick Action panel warning for {user_id}: {pe}")
                 return int(topic_id)
         except Exception as e:
             logger.error(f"Failed to create forum topic for {user_id}: {e}")
@@ -989,9 +1022,10 @@ async def send_star_payment_link_to_user(target_id: int) -> bool:
 
 async def send_vip_invite_to_user(target_id: int):
     """
-    Reuses existing active invite link if user hasn't joined yet.
-    Creates a new 1-time link ONLY if no valid link exists.
-    Protected by per-user asyncio.Lock so parallel calls never create/send duplicate links.
+    Reuses existing permanent Join Request invite link if already created.
+    Creates a new permanent Join Request link (request_needed=True, no expiry).
+    Approved User IDs are auto-approved; unauthorized IDs are auto-rejected.
+    Protected by per-user asyncio.Lock so parallel calls never create duplicates.
     Returns (target_link, status) where status is 'already_vip' | 'reused' | 'created'.
     """
     lock = vip_link_locks.setdefault(target_id, asyncio.Lock())
@@ -999,25 +1033,33 @@ async def send_vip_invite_to_user(target_id: int):
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
 
+        user_doc = await users_col.find_one({"_id": target_id}) or {}
+        existing_link = user_doc.get("active_vip_link")
+
         if await is_user_currently_vip(target_id):
-            await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
+            if existing_link:
+                await bot.send_message(
+                    target_id,
+                    f"{ALREADY_VIP_REPLY}\n\n{existing_link}",
+                    link_preview=False
+                )
+            else:
+                await bot.send_message(target_id, ALREADY_VIP_REPLY, parse_mode="md")
             await append_chat_history(target_id, "model", "(Informed user they are already a VIP member)")
             return target_link, "already_vip"
 
-        now = datetime.now(timezone.utc)
-        user_doc = await users_col.find_one({"_id": target_id}) or {}
-        existing_link = user_doc.get("active_vip_link")
-        link_expires_at = user_doc.get("vip_link_expires_at")
-        if link_expires_at and link_expires_at.tzinfo is None:
-            link_expires_at = link_expires_at.replace(tzinfo=timezone.utc)
-
-        if existing_link and link_expires_at and link_expires_at > (now + timedelta(minutes=10)):
+        if existing_link:
             await bot.send_message(
                 target_id,
                 f"{VIP_LINK_CONFIRMED_TEXT}\n{existing_link}",
                 link_preview=False
             )
-            await append_chat_history(target_id, "model", "(Re-sent existing 1-Time VIP Invite Link)")
+            await users_col.update_one(
+                {"_id": target_id},
+                {"$set": {"approved_for_vip": True, "vip_link_sent": True}},
+                upsert=True
+            )
+            await append_chat_history(target_id, "model", "(Re-sent permanent VIP Join Request Link)")
             return target_link, "reused"
 
         raw_name = " ".join(
@@ -1025,11 +1067,9 @@ async def send_vip_invite_to_user(target_id: int):
         ).strip()
         link_title = (raw_name or f"User_{target_id}")[:32]
 
-        expire_dt = now + timedelta(hours=24)
         invite = await bot(functions.messages.ExportChatInviteRequest(
             peer=VIP_CHANNEL_ID,
-            expire_date=int(expire_dt.timestamp()),
-            usage_limit=1,
+            request_needed=True,
             title=link_title
         ))
         invite_link = invite.link
@@ -1045,13 +1085,13 @@ async def send_vip_invite_to_user(target_id: int):
             {"$set": {
                 "awaiting_buy_confirm": False,
                 "awaiting_slip": False,
+                "approved_for_vip": True,
                 "vip_link_sent": True,
-                "active_vip_link": invite_link,
-                "vip_link_expires_at": expire_dt
+                "active_vip_link": invite_link
             }},
             upsert=True
         )
-        await append_chat_history(target_id, "model", "(Sent 1-Time VIP Invite Link after payment confirmation)")
+        await append_chat_history(target_id, "model", "(Sent permanent VIP Join Request Link after payment confirmation)")
         return target_link, "created"
 
 
@@ -1465,6 +1505,60 @@ async def db_channel_handler(event):
 
 
 # ---------------- 2. VIP CHANNEL MEMBER SYNC ----------------
+@bot.on(events.Raw(types.UpdateBotChatInviteRequester))
+async def vip_join_request_handler(update):
+    try:
+        peer = getattr(update, "peer", None)
+        peer_id = None
+        if isinstance(peer, types.PeerChannel):
+            peer_id = int(f"-100{peer.channel_id}")
+        if peer_id != VIP_CHANNEL_ID:
+            return
+
+        req_user_id = int(update.user_id)
+        if req_user_id == ADMIN_ID:
+            return
+
+        doc = await users_col.find_one(
+            {"_id": req_user_id},
+            {"approved_for_vip": 1, "is_vip": 1, "vip_link_sent": 1, "is_blocked": 1}
+        ) or {}
+
+        is_allowed = (
+            not doc.get("is_blocked", False)
+            and (doc.get("approved_for_vip", False) or doc.get("is_vip", False) or doc.get("vip_link_sent", False))
+        )
+
+        if is_allowed:
+            await bot(functions.messages.HideChatJoinRequestRequest(
+                peer=VIP_CHANNEL_ID,
+                user_id=req_user_id,
+                approved=True
+            ))
+            await cancel_payment_reminder(req_user_id)
+            await users_col.update_one(
+                {"_id": req_user_id},
+                {"$set": {
+                    "is_vip": True,
+                    "approved_for_vip": True,
+                    "awaiting_buy_confirm": False,
+                    "awaiting_slip": False
+                }},
+                upsert=True
+            )
+            await append_chat_history(req_user_id, "model", "(Auto-approved VIP Join Request)")
+            logger.info(f"Auto-approved VIP Join Request for {req_user_id}")
+        else:
+            await bot(functions.messages.HideChatJoinRequestRequest(
+                peer=VIP_CHANNEL_ID,
+                user_id=req_user_id,
+                approved=False
+            ))
+            logger.info(f"Auto-rejected unauthorized VIP Join Request for {req_user_id}")
+    except Exception as e:
+        logger.error(f"Join request handler error: {e}")
+
+
 @bot.on(events.ChatAction(chats=VIP_CHANNEL_ID))
 async def vip_member_action(event):
     try:
@@ -1601,7 +1695,7 @@ async def cmd_cancel(event):
         await event.reply("ℹ️ Nothing active to cancel.")
 
 
-@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^/del(?:@\w+)?$"))
+@bot.on(events.NewMessage(func=lambda e: is_admin_authorized_chat(e.chat_id, e.sender_id), pattern=r"^(?:/del(?:@\w+)?|\.)$"))
 async def cmd_del(event):
     if not event.is_reply:
         warn = await event.reply("⚠️ Delete කරන්න ඕන message එකට reply කරලා `/del` ගහන්න.", parse_mode="md")
@@ -2283,6 +2377,84 @@ async def callback_handler(event):
                 "user_id": user_id,
                 "created_at": datetime.now(timezone.utc)
             })
+
+    # ---- QUICK ACTION PANEL BUTTONS (PINNED IN TOPIC) ----
+    elif data.startswith("qa_") and user_id == ADMIN_ID:
+        parts = data.split("_")
+        if len(parts) < 3:
+            await event.answer()
+            return
+        action = parts[1]
+        target_id = int(parts[2])
+
+        try:
+            target_entity = await bot.get_entity(target_id)
+            target_link = format_user_link(target_entity)
+        except Exception:
+            target_entity = None
+            target_link = f"`{target_id}`"
+
+        if action == "bank":
+            await event.answer("Sending Bank Select...")
+            try:
+                await send_bank_select_to_user(target_id)
+                await send_to_admin_inbox(target_id, f"🏦 **Bank Select Buttons Sent** • {target_link}", parse_mode="md")
+            except Exception as e:
+                await event.answer(f"Failed: {e}", alert=True)
+
+        elif action == "samples":
+            await event.answer("Sending Samples...")
+            try:
+                sent_ok = await send_samples_to_user(target_id)
+                if sent_ok:
+                    await send_to_admin_inbox(target_id, f"🖼 **Samples Sent** • {target_link}", parse_mode="md")
+                else:
+                    await event.answer("⚠️ No saved samples found!", alert=True)
+            except Exception as e:
+                await event.answer(f"Failed: {e}", alert=True)
+
+        elif action == "link":
+            await event.answer("Sending VIP Link...")
+            try:
+                t_link, status = await send_vip_invite_to_user(target_id)
+                if status == "already_vip":
+                    await send_to_admin_inbox(target_id, f"👑 **Already VIP Member** • {t_link}", parse_mode="md")
+                elif status == "reused":
+                    await send_to_admin_inbox(target_id, f"🔁 **Existing VIP Link Re-sent** • {t_link}", parse_mode="md")
+                else:
+                    await send_to_admin_inbox(target_id, f"{ADMIN_VIP_SENT_TEXT} {t_link}", parse_mode="md")
+            except Exception as e:
+                await event.answer(f"Failed: {e}", alert=True)
+
+        elif action == "info":
+            await event.answer()
+            doc = await users_col.find_one({"_id": target_id}) or {}
+            username = f"@{getattr(target_entity, 'username', None)}" if (target_entity and getattr(target_entity, "username", None)) else "None"
+            joined_dt = doc.get("joined_at")
+            joined_str = joined_dt.strftime("%Y-%m-%d") if joined_dt else "Unknown"
+            info_text = (
+                f"👤 **User Profile Info**\n\n"
+                f"• **Name:** {target_link}\n"
+                f"• **User ID:** `{target_id}`\n"
+                f"• **Username:** {username}\n"
+                f"• **VIP Status:** {'👑 Active VIP' if doc.get('is_vip') else '🆓 Free User'}\n"
+                f"• **Awaiting Slip:** {'⏳ Yes' if doc.get('awaiting_slip') else 'No'}\n"
+                f"• **Link Already Sent:** {'🔗 Yes' if (doc.get('vip_link_sent') or doc.get('active_vip_link')) else 'No'}\n"
+                f"• **Blocked:** {'🚫 Yes' if doc.get('is_blocked') else 'No'}\n"
+                f"• **First Seen:** {joined_str}"
+            )
+            await send_to_admin_inbox(target_id, info_text, parse_mode="md")
+
+        elif action == "proofs":
+            await event.answer("Sending Proofs...")
+            try:
+                sent_ok = await send_payment_proofs_to_user(target_id, include_footer=False)
+                if sent_ok:
+                    await send_to_admin_inbox(target_id, f"✅ **Proofs Sent** • {target_link}", parse_mode="md")
+                else:
+                    await event.answer("⚠️ No saved proofs found!", alert=True)
+            except Exception as e:
+                await event.answer(f"Failed: {e}", alert=True)
 
     # ---- ADMIN APPROVAL BUTTONS ----
     elif data.startswith("approve_pay_") and user_id == ADMIN_ID:
