@@ -2157,7 +2157,7 @@ async def process_merged_ai_messages(user_id: int):
                 if not last_disc or (now - last_disc) > timedelta(minutes=10):
                     await bot.send_message(
                         user_id,
-                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න (වෙන එකක් ඕනෙ නම් පස්සෙ මාරු කරගන්නත් පුළුවන්):",
+                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න.",
                         parse_mode="md"
                     )
                     await asyncio.sleep(0.5)
