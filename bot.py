@@ -184,7 +184,7 @@ SOFT_REVIEW_SLIP_REPLY = (
     "Nathnam pahadili slip ekak aye danna."
 )
 ALREADY_VIP_REPLY = "ඔයා දැනටමත් VIP Channel එකේ ඉන්නවා bro 👑 Telegram chat list එකේ VIP Channels ටික check කරන්න."
-VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵\nපහළ Hub link එකෙන් Channels 7 ටම join requests දාන්න — Bot එකෙන් auto-approve වෙනවා:"
+VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵\nපහළ Hub link එකෙන් Channels 7 ටම join requests දාන්න.."
 LEGACY_VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
 PAYMENT_REMINDER_6H_TEXT = "Payment එක කරනවද.."
 
