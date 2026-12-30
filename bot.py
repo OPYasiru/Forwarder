@@ -962,7 +962,7 @@ async def send_vip_invite_to_user(target_id: int):
             try:
                 invite = await bot(functions.messages.ExportChatInviteRequest(
                     peer=HUB_CHANNEL_ID,
-                    request_needed=True,
+                    request_needed=False,
                     title=link_title
                 ))
                 hub_link = invite.link
