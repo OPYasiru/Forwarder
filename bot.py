@@ -97,6 +97,22 @@ DEFAULT_VIP_TEXT = (
     "**මිල: රු. 1,000/- (Channels 7 ටම එකපාර)**"
 )
 
+# Promo Mode ON වෙද්දී auto පෙන්නන Rs. 500 Offer VIP Details
+PROMO_VIP_TEXT = (
+    "🔥 **LIMITED OFFER — VIP Full Package (Channels 7)**\n"
+    "1. VIP Main (8000+ Video — ශ්‍රී ලංකන් ලීක් වීඩියෝ පමණි)\n"
+    "2. Hidden Camera (1000+ Video)\n"
+    "3. SL Live Show (500+ Video)\n"
+    "4. SPA VIP\n"
+    "5. Anty VIP (1600+ Video — ඇන්ටි සීන්)\n"
+    "6. SL Couple Share (1000+ Video)\n"
+    "7. Hot Lanka VIP\n\n"
+    "• Direct videos & photos (no link ads)\n"
+    "• Daily new uploads • Lifetime access\n"
+    "• ~~Rs. 1,000/-~~ → **Offer Price: Rs. 500/-**\n\n"
+    "**මිල: රු. 500/- (Offer — Channels 7 ටම එකපාර)**"
+)
+
 # 5. Default Bank Details
 DEFAULT_BANK_TEXT = (
     "**Payment Details (People's Bank)**\n"
@@ -279,6 +295,13 @@ async def is_auto_pilot_enabled() -> bool:
 
 async def is_promo_mode() -> bool:
     return bool(await get_setting("promo_mode", False))
+
+
+async def get_active_vip_text() -> str:
+    """Returns Rs. 500 Offer VIP text when Promo Mode is ON, else normal VIP text."""
+    if await is_promo_mode():
+        return await get_setting("promo_vip_text", PROMO_VIP_TEXT)
+    return await get_setting("vip_text", DEFAULT_VIP_TEXT)
 
 
 # ---------------- FORUM TOPIC ADMIN INBOX HELPERS ----------------
@@ -622,7 +645,7 @@ async def build_control_panel():
         f"🖼 **Saved Proofs:** {len(proof_ids)} | **Samples:** {len(sample_ids)}\n\n"
         f"• **Auto Pilot:** {pilot_badge}\n"
         f"• **6h Reminder:** {rem_badge}\n"
-        f"• **Promo Mode (Rs.500):** {promo_badge}"
+        f"• **Promo Mode (Rs.500 Offer):** {promo_badge}"
     )
 
     buttons = [
@@ -872,9 +895,10 @@ async def send_bank_select_to_user(target_id: int) -> bool:
 
 async def send_vip_invite_to_user(target_id: int):
     """
-    If user selected a single channel (Rs. 500), generates a Join Request invite link
-    ONLY for that channel and grants access only to that channel.
-    Otherwise, approves user for all 7 VIP channels and sends HUB_CHANNEL_LINK.
+    If Promo Mode is OFF and user selected a single channel (Rs. 500), generates a Join Request
+    invite link ONLY for that channel and grants access only to that channel.
+    Otherwise (including whenever Promo Mode is ON), approves user for all 7 VIP channels
+    and sends HUB_CHANNEL_LINK.
     """
     lock = vip_link_locks.setdefault(target_id, asyncio.Lock())
     async with lock:
@@ -883,8 +907,9 @@ async def send_vip_invite_to_user(target_id: int):
         user_doc = await users_col.find_one({"_id": target_id}) or {}
         pending_cid = user_doc.get("pending_single_channel")
         pending_cname = user_doc.get("pending_single_channel_name")
+        promo_on = await is_promo_mode()
 
-        if pending_cid:
+        if pending_cid and not promo_on:
             allowed_now = list(user_doc.get("allowed_channels", []) or [])
             if pending_cid not in allowed_now:
                 allowed_now.append(pending_cid)
@@ -933,13 +958,16 @@ async def send_vip_invite_to_user(target_id: int):
         await cancel_payment_reminder(target_id)
         await users_col.update_one(
             {"_id": target_id},
-            {"$set": {
-                "awaiting_buy_confirm": False,
-                "awaiting_slip": False,
-                "approved_for_vip": True,
-                "vip_link_sent": True,
-                "active_vip_link": HUB_CHANNEL_LINK
-            }},
+            {
+                "$set": {
+                    "awaiting_buy_confirm": False,
+                    "awaiting_slip": False,
+                    "approved_for_vip": True,
+                    "vip_link_sent": True,
+                    "active_vip_link": HUB_CHANNEL_LINK
+                },
+                "$unset": {"pending_single_channel": "", "pending_single_channel_name": ""}
+            },
             upsert=True
         )
         await append_chat_history(target_id, "model", "(Sent VIP Hub Channel Link after payment confirmation)")
@@ -958,10 +986,6 @@ async def delete_proof_album_ids(user_id: int, ids_part: str):
 
 
 async def send_protected_media_group(user_id: int, msg_ids: list, keep_captions: bool = True, source_chat_key: str = "media_source_chat_id"):
-    """
-    Sends stored admin media IDs grouped properly by `grouped_id` (preserving album order
-    and captions) as protected media (`noforwards=True`).
-    """
     media_source_chat = await get_setting(source_chat_key, ADMIN_ID)
     stored_msgs = await bot.get_messages(media_source_chat, ids=msg_ids)
     valid_msgs = [m for m in stored_msgs if has_real_media(m)]
@@ -1148,7 +1172,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
 
     now = datetime.now(timezone.utc)
     promo_on = await is_promo_mode()
-    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+    vip_text = await get_active_vip_text()
     ai_rules = await get_setting("ai_rules", DEFAULT_AI_RULES)
     auto_pilot_on = await is_auto_pilot_enabled()
     awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
@@ -1162,7 +1186,11 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
     bank_currently_visible = bool(user_doc.get("bank_msg_visible", False) and last_bank and (now - last_bank) < timedelta(hours=1))
     script_hint = detect_script_hint(user_message)
     history_summary = format_history_summary(user_doc)
-    active_price_note = "PROMO ACTIVE: Rs. 500/- for the full package!" if promo_on else "NORMAL FIXED PRICE: Rs. 1,000/- for all 7 VIP channels."
+
+    if promo_on:
+        active_price_note = "PROMO/OFFER ACTIVE: Rs. 500/- for ALL 7 VIP channels together! ALWAYS quote Rs. 500/- when asked for price. NEVER set needs_discount_alert=true."
+    else:
+        active_price_note = "NORMAL FIXED PRICE: Rs. 1,000/- for all 7 VIP channels. Single channel option: Rs. 500/- if user asks for only 1 channel or a discount."
 
     system_prompt = (
         "You are a concise, natural Sri Lankan assistant chatting on Telegram.\n"
@@ -1173,12 +1201,12 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
         f"- CURRENT PRICE: {active_price_note}\n"
         f"- bank_currently_visible={bank_currently_visible}\n"
         "- If bank_currently_visible=True: do NOT set send_bank=true for status updates; only if user explicitly asks to see it again.\n"
-        "- If user asks for discount or Rs. 500 single channel: set needs_discount_alert=true.\n"
-        "- If user says they paid WITHOUT a slip: set needs_manual_check=true and tell them briefly without a slip it won't auto-approve so admin will check and reply.\n"
+        + ("- PROMO MODE IS ON: NEVER set needs_discount_alert=true! Price is already Rs. 500/- for all 7 channels.\n" if promo_on else "- If user asks for discount or Rs. 500 single channel: set needs_discount_alert=true.\n")
+        + "- If user says they paid WITHOUT a slip: set needs_manual_check=true and tell them briefly without a slip it won't auto-approve so admin will check and reply.\n"
         "- If user closes chat ('hari', 'ok', 'thanks'), reply in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all flags false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
         f"ADMIN AI RULES:\n{ai_rules}\n\n"
-        f"LIVE STATE: auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_currently_visible={bank_currently_visible}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
+        f"LIVE STATE: promo_mode={promo_on}, auto_pilot={auto_pilot_on}, is_vip={is_vip}, awaiting_buy_confirm={awaiting_buy}, bank_currently_visible={bank_currently_visible}, awaiting_slip={awaiting_slip}, link_already_sent={link_already_sent}\n"
         f"TIMELINE:\n{history_summary}\n\n"
         'Respond ONLY with valid JSON: {"reply": "short natural message", "send_bank": false, "send_boc_bank": false, "ask_buy_confirm": false, "send_samples": false, "send_proofs": false, "needs_link_help": false, "needs_manual_check": false, "needs_discount_alert": false}'
     )
@@ -1228,7 +1256,7 @@ async def generate_gemini_reply(user_message: str, user_doc: dict):
                             "send_proofs": bool(parsed.get("send_proofs", False)),
                             "needs_link_help": bool(parsed.get("needs_link_help", False)),
                             "needs_manual_check": bool(parsed.get("needs_manual_check", False)),
-                            "needs_discount_alert": bool(parsed.get("needs_discount_alert", False))
+                            "needs_discount_alert": False if promo_on else bool(parsed.get("needs_discount_alert", False))
                         }
                 except Exception:
                     pass
@@ -1663,7 +1691,7 @@ async def start_command_check(event):
     elif param == "samples":
         await send_samples_to_user(sender.id, include_footer=True)
     elif param == "vip":
-        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+        vip_text = await get_active_vip_text()
         await event.respond(vip_text, buttons=[[Button.inline(BTN_REQUEST_BANK, b"req_pay")], [Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
     else:
         await event.respond(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
@@ -1685,7 +1713,7 @@ async def callback_handler(event):
         await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
 
     elif data == "vip_details":
-        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
+        vip_text = await get_active_vip_text()
         await event.edit(vip_text, buttons=[[Button.inline(BTN_REQUEST_BANK, b"req_pay")], [Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
 
     elif data == "channel_samples":
@@ -1757,6 +1785,10 @@ async def callback_handler(event):
             await msg_map_col.insert_one({"admin_msg_id": admin_msg.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
 
     elif data.startswith("pickch_"):
+        if await is_promo_mode():
+            await event.answer("🔥 Offer ON! Rs. 500 ට Channels 7 ම ලැබෙනවා — වෙනම තෝරන්න ඕනෙ නැහැ!", alert=True)
+            return
+
         ch_key = data.replace("pickch_", "", 1)
         if ch_key in VIP_CHANNELS:
             u_doc = await users_col.find_one({"_id": user_id}, {"pending_single_channel": 1}) or {}
@@ -1829,7 +1861,7 @@ async def callback_handler(event):
         admin_input_mode = "vip"
         curr = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         await event.answer()
-        await event.respond(f"💎 **Current VIP Details:**\n{curr}\n\n✏️ Send the new **VIP Details** text now:", buttons=CANCEL_INPUT_BUTTONS, parse_mode="md")
+        await event.respond(f"💎 **Current VIP Details (Normal Rs. 1,000):**\n{curr}\n\n✏️ Send the new **VIP Details** text now:", buttons=CANCEL_INPUT_BUTTONS, parse_mode="md")
 
     elif user_id == ADMIN_ID and data == "panel_bank_details":
         await event.answer()
@@ -2129,6 +2161,7 @@ async def process_merged_ai_messages(user_id: int):
         ai_in_flight.add(user_id)
         try:
             await send_typing_safely(user_id)
+            promo_on = await is_promo_mode()
             ai_result = await generate_gemini_reply(combined_text, user_doc)
             user_link = format_user_link(sender)
 
@@ -2148,8 +2181,11 @@ async def process_merged_ai_messages(user_id: int):
 
             actions_taken = []
 
-            # Discount / Rs. 500 single-channel request -> Auto-send Channel List directly to user
-            needs_discount = bool(ai_result.get("needs_discount_alert", False) or is_discount_or_single_ch_request(combined_text))
+            # Discount / Rs. 500 single-channel request (ONLY when Promo Mode is OFF)
+            needs_discount = bool(
+                not promo_on
+                and (ai_result.get("needs_discount_alert", False) or is_discount_or_single_ch_request(combined_text))
+            )
             if needs_discount and not is_vip and not link_already_sent:
                 last_disc = user_doc.get("last_discount_alert")
                 if last_disc and last_disc.tzinfo is None:
@@ -2157,7 +2193,7 @@ async def process_merged_ai_messages(user_id: int):
                 if not last_disc or (now - last_disc) > timedelta(minutes=10):
                     await bot.send_message(
                         user_id,
-                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න.",
+                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න (වෙන එකක් ඕනෙ නම් පස්සෙ මාරු කරගන්නත් පුළුවන්):",
                         parse_mode="md"
                     )
                     await asyncio.sleep(0.5)
