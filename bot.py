@@ -93,9 +93,9 @@ DEFAULT_VIP_TEXT = (
     "✅ SL Couple Share 900+ Video\n"
     "✅ Hot Lanka VIP 2500+ Video\n\n"
     "🚫 Direct videos & photos (no link ads)\n"
-    "📥 Daily new uploads ♾️ Lifetime access\n"
+    "📥 Daily new uploads \n♾️ Lifetime access\n\n"
     "💰 **Fixed Price: Rs. 1,000/-**\n\n"
-    "**මිල: රු. 1,000/- (Channels 7 ටම එකපාර)**"
+    "**මිල: රු. 1,000/- (Channels 7 ටම)**"
 )
 
 # Promo Mode ON වෙද්දී auto පෙන්නන Rs. 500 Offer VIP Details
@@ -109,9 +109,9 @@ PROMO_VIP_TEXT = (
     "✅ SL Couple Share 900+ Video\n"
     "✅ Hot Lanka VIP 2500+ Video\n\n"
     "🚫 Direct videos & photos (no link ads)\n"
-    "📥 Daily new uploads ♾️ Lifetime access\n"
+    "📥 Daily new uploads \n♾️ Lifetime access\n\n"
     "💰 ~~Rs. 1,000/-~~ → **Offer Price: Rs. 500/-**\n\n"
-    "**මිල: රු. 500/- (Offer — Channels 7 ටම එකපාර)**"
+    "**මිල: රු. 500/- (Offer — Channels 7 ටම)**"
 )
 
 # 5. Default Bank Details
