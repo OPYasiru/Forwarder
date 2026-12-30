@@ -81,7 +81,7 @@ BTN_ADMIN_SEND_VIP = "💎 Send VIP Invite Link"
 BTN_CANCEL_INLINE = "❌ Cancel"
 BTN_DONE_INLINE = "✅ Done"
 
-# 4. Default VIP Details (New 7-Channel Full Package)
+# 4. Default VIP Details (7-Channel Full Package)
 DEFAULT_VIP_TEXT = (
     "💎 **VIP Full Package (Channels 7)**\n"
     "1. VIP Main (8000+ Video — ශ්‍රී ලංකන් ලීක් වීඩියෝ පමණි)\n"
@@ -95,18 +95,6 @@ DEFAULT_VIP_TEXT = (
     "• Daily new uploads • Lifetime access\n"
     "• **Fixed Price: Rs. 1,000/-**\n\n"
     "**මිල: රු. 1,000/- (Channels 7 ටම එකපාර)**"
-)
-
-# Legacy VIP text used only when Maintain Mode is ON for non-test users
-LEGACY_VIP_TEXT = (
-    "**VIP Membership**\n"
-    "• Full access to all exclusive videos & photos\n"
-    "• Daily new uploads without ads\n"
-    "• Price: Rs. 500\n\n"
-    "**VIP සාමාජිකත්වය**\n"
-    "• සියලුම වීඩියෝ සහ ෆොටෝ සඳහා පූර්ණ ප්‍රවේශය\n"
-    "• දිනපතා අලුත් වීඩියෝ ඇතුළත් කෙරේ\n"
-    "• මිල: රු. 500"
 )
 
 # 5. Default Bank Details
@@ -139,14 +127,14 @@ DEFAULT_AI_RULES = (
     "You are the friendly AI assistant for a Sri Lankan private adult (18+ NSFW) VIP Telegram network. "
     "Reply naturally, briefly (1-2 short lines), and without long paragraphs.\n\n"
     "Third-Person Tone Rule:\n"
-    "- Whenever something requires the admin to check or act (discount, Rs. 500 single channel, payment without slip, unclear slip, link issue), "
+    "- Whenever something requires the admin to check or act (payment without slip, unclear slip, link issue), "
     "speak in natural third person like 'admin balala reply karawi' / 'admin check karala reply karawi' — NOT hardcoded word-for-word, adapt naturally to the user's message and script!\n"
     "- For normal questions (price, channels, samples, bank details), answer directly without saying 'admin balala reply karawi'.\n\n"
     "How to Think & Reply:\n"
     "1. Read the full real-time chat history first. Handle Sri Lankan typos/shorthand naturally without mocking.\n"
     "2. NEVER pretend to check the bank or send links in text.\n"
     "3. If a user says they paid WITHOUT a slip Photo/PDF, set needs_manual_check=true and briefly explain that without a slip it won't auto-approve so the admin will check and reply.\n"
-    "4. If a user asks for a discount or a single channel (e.g., Rs. 500), set needs_discount_alert=true and tell them briefly that the admin will check and reply.\n"
+    "4. If a user asks for a discount or a single channel (e.g., Rs. 500), set needs_discount_alert=true.\n"
     "5. Match the user's exact script: Singlish -> clean Singlish (English letters ONLY), Sinhala Unicode -> Sinhala Unicode, English -> English.\n"
     "6. When closing the chat ('hari', 'ok', 'thanks'), close briefly ('Ela mchn.' / 'Hari mchn.').\n\n"
     "Package & Payment Facts:\n"
@@ -185,7 +173,6 @@ SOFT_REVIEW_SLIP_REPLY = (
 )
 ALREADY_VIP_REPLY = "ඔයා දැනටමත් VIP Channel එකේ ඉන්නවා bro 👑 Telegram chat list එකේ VIP Channels ටික check කරන්න."
 VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵\nපහළ Hub link එකෙන් Channels 7 ටම join requests දාන්න.."
-LEGACY_VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵"
 PAYMENT_REMINDER_6H_TEXT = "Payment එක කරනවද.."
 
 # 8. Admin Notifications & Warnings
@@ -212,15 +199,9 @@ del_queue_col = db["delete_queue"]
 reminder_col = db["payment_reminders"]
 topic_map_col = db["topic_map"]
 
-MAIN_BUTTONS_NEW = [
+MAIN_BUTTONS = [
     [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
     [Button.inline(BTN_CHANNEL_SAMPLES, b"channel_samples")],
-    [Button.inline(BTN_PAYMENT_PROOFS, b"payment_proofs")],
-    [Button.inline(BTN_REQUEST_BANK, b"req_pay")]
-]
-
-MAIN_BUTTONS_LEGACY = [
-    [Button.inline(BTN_VIP_DETAILS, b"vip_details")],
     [Button.inline(BTN_PAYMENT_PROOFS, b"payment_proofs")],
     [Button.inline(BTN_REQUEST_BANK, b"req_pay")]
 ]
@@ -248,7 +229,7 @@ ai_msg_buffer = {}
 ai_msg_tasks = {}
 ai_in_flight = set()
 
-admin_input_mode = None  # None | "vip" | "bank" | "boc" | "rules" | "proofs" | "samples" | "broadcast" | "add_test_user"
+admin_input_mode = None  # None | "vip" | "bank" | "boc" | "rules" | "proofs" | "samples" | "broadcast"
 media_collect_list = []
 topic_creation_locks = {}
 vip_link_locks = {}
@@ -277,7 +258,7 @@ async def setup_indexes():
         logger.warning(f"Index setup warning: {e}")
 
 
-# ---------------- SETTINGS & MAINTAIN MODE HELPERS ----------------
+# ---------------- SETTINGS HELPERS ----------------
 async def get_setting(key, default=None):
     doc = await settings_col.find_one({"_id": key})
     return doc["value"] if doc and "value" in doc else default
@@ -296,31 +277,8 @@ async def is_auto_pilot_enabled() -> bool:
     return bool(legacy)
 
 
-async def is_maintain_mode() -> bool:
-    return bool(await get_setting("maintain_mode", False))
-
-
 async def is_promo_mode() -> bool:
     return bool(await get_setting("promo_mode", False))
-
-
-async def get_test_user_ids() -> list:
-    ids = await get_setting("test_user_ids", [])
-    return [int(x) for x in ids if str(x).isdigit()]
-
-
-async def is_new_flow_user(user_id: int) -> bool:
-    """Returns True if the user should see the NEW 7-channel Rs.1,000 + Hub flow."""
-    if not await is_maintain_mode():
-        return True
-    if int(user_id) == int(ADMIN_ID):
-        return True
-    test_ids = await get_test_user_ids()
-    return int(user_id) in test_ids
-
-
-async def get_main_buttons_for_user(user_id: int):
-    return MAIN_BUTTONS_NEW if await is_new_flow_user(user_id) else MAIN_BUTTONS_LEGACY
 
 
 # ---------------- FORUM TOPIC ADMIN INBOX HELPERS ----------------
@@ -642,9 +600,7 @@ async def send_human_buy_questions(user_id: int):
 async def build_control_panel():
     auto_pilot_on = await is_auto_pilot_enabled()
     reminder_on = await get_setting("reminder_enabled", True)
-    maintain_on = await is_maintain_mode()
     promo_on = await is_promo_mode()
-    test_ids = await get_test_user_ids()
     proof_ids = await get_setting("proof_msg_ids", [])
     sample_ids = await get_setting("sample_msg_ids", [])
 
@@ -654,7 +610,6 @@ async def build_control_panel():
 
     pilot_badge = "🟢 ON" if auto_pilot_on else "🔴 OFF"
     rem_badge = "🟢 ON" if reminder_on else "🔴 OFF"
-    maint_badge = "🟢 ON" if maintain_on else "🔴 OFF"
     promo_badge = "🟢 ON" if promo_on else "🔴 OFF"
     sl_time_str = get_sl_now().strftime("%I:%M %p")
 
@@ -664,11 +619,9 @@ async def build_control_panel():
         f"🤖 **Active Users:** {active_users_count}\n"
         f"👑 **VIP Members:** {vip_count}\n"
         f"🚫 **Blocked Users:** {blocked_count}\n"
-        f"🖼 **Saved Proofs:** {len(proof_ids)} | **Samples:** {len(sample_ids)}\n"
-        f"🧪 **Test Users:** {len(test_ids)}\n\n"
+        f"🖼 **Saved Proofs:** {len(proof_ids)} | **Samples:** {len(sample_ids)}\n\n"
         f"• **Auto Pilot:** {pilot_badge}\n"
         f"• **6h Reminder:** {rem_badge}\n"
-        f"• **Maintain Mode:** {maint_badge}\n"
         f"• **Promo Mode (Rs.500):** {promo_badge}"
     )
 
@@ -678,7 +631,6 @@ async def build_control_panel():
             Button.inline(f"⏰ 6h Reminder: {rem_badge}", b"toggle_reminder")
         ],
         [
-            Button.inline(f"🛠 Maintain: {maint_badge}", b"panel_maintain_menu"),
             Button.inline(f"🏷 Promo (500): {promo_badge}", b"toggle_promo")
         ],
         [
@@ -697,37 +649,6 @@ async def build_control_panel():
             Button.inline("🔄 Refresh", b"refresh_panel")
         ]
     ]
-    return text, buttons
-
-
-async def build_maintain_menu():
-    maintain_on = await is_maintain_mode()
-    test_ids = await get_test_user_ids()
-    badge = "🟢 ON" if maintain_on else "🔴 OFF"
-    text = (
-        f"🛠 **Maintain Mode Settings**\n\n"
-        f"• **Status:** {badge}\n"
-        f"• `ON` තියෙනකම් **Admin + Test Users** ලට විතරයි අලුත් 7-Channel flow එක යන්නේ; අනිත් හැමෝටම පරණ flow එකම යනවා.\n\n"
-        f"🧪 **Test Users ({len(test_ids)}):**\n"
-        + ("\n".join(f"• `{uid}`" for uid in test_ids) if test_ids else "• None")
-    )
-    buttons = [
-        [Button.inline(f"Toggle Maintain: {badge}", b"toggle_maintain")],
-        [Button.inline("👥 Manage Test Users", b"panel_test_users")],
-        [Button.inline("🔙 Back", b"refresh_panel")]
-    ]
-    return text, buttons
-
-
-async def build_test_users_menu():
-    test_ids = await get_test_user_ids()
-    text = (
-        f"👥 **Manage Test Users ({len(test_ids)})**\n\n"
-        "ID එකක් remove කරන්න අදාළ button එක tap කරන්න:"
-    )
-    buttons = [[Button.inline(f"🗑 Remove {uid}", f"remtest_{uid}".encode())] for uid in test_ids]
-    buttons.append([Button.inline("➕ Add Test User", b"add_test_user_btn")])
-    buttons.append([Button.inline("🔙 Back", b"panel_maintain_menu")])
     return text, buttons
 
 
@@ -951,53 +872,64 @@ async def send_bank_select_to_user(target_id: int) -> bool:
 
 async def send_vip_invite_to_user(target_id: int):
     """
-    New flow: approves user in DB (`approved_for_vip=True`) and sends the HUB_CHANNEL_LINK.
-    Legacy flow (when Maintain Mode is ON for non-test users): generates single channel link.
+    If user selected a single channel (Rs. 500), generates a Join Request invite link
+    ONLY for that channel and grants access only to that channel.
+    Otherwise, approves user for all 7 VIP channels and sends HUB_CHANNEL_LINK.
     """
     lock = vip_link_locks.setdefault(target_id, asyncio.Lock())
     async with lock:
         target_entity = await bot.get_entity(target_id)
         target_link = format_user_link(target_entity)
-        use_new_flow = await is_new_flow_user(target_id)
+        user_doc = await users_col.find_one({"_id": target_id}) or {}
+        pending_cid = user_doc.get("pending_single_channel")
+        pending_cname = user_doc.get("pending_single_channel_name")
 
-        if use_new_flow:
+        if pending_cid:
+            allowed_now = list(user_doc.get("allowed_channels", []) or [])
+            if pending_cid not in allowed_now:
+                allowed_now.append(pending_cid)
+
+            raw_name = " ".join(filter(None, [
+                getattr(target_entity, "first_name", ""),
+                getattr(target_entity, "last_name", "")
+            ])).strip()
+            link_title = (raw_name or f"User_{target_id}")[:32]
+
+            invite = await bot(functions.messages.ExportChatInviteRequest(
+                peer=pending_cid,
+                request_needed=True,
+                title=link_title
+            ))
+            single_link = invite.link
+
             await bot.send_message(
                 target_id,
-                f"{VIP_LINK_CONFIRMED_TEXT}\n{HUB_CHANNEL_LINK}",
+                f"**Payment confirmed!** 💵\nඔයා තෝරපු **{pending_cname}** channel එකට පහළ link එකෙන් join request දාන්න — Bot එකෙන් auto-approve වෙනවා:\n{single_link}",
                 link_preview=False
             )
             await cancel_payment_reminder(target_id)
             await users_col.update_one(
                 {"_id": target_id},
-                {"$set": {
-                    "awaiting_buy_confirm": False,
-                    "awaiting_slip": False,
-                    "approved_for_vip": True,
-                    "vip_link_sent": True,
-                    "active_vip_link": HUB_CHANNEL_LINK
-                }},
+                {
+                    "$set": {
+                        "awaiting_buy_confirm": False,
+                        "awaiting_slip": False,
+                        "allowed_channels": allowed_now,
+                        "vip_link_sent": True,
+                        "active_vip_link": single_link
+                    },
+                    "$unset": {"pending_single_channel": "", "pending_single_channel_name": ""}
+                },
                 upsert=True
             )
-            await append_chat_history(target_id, "model", "(Sent VIP Hub Channel Link after payment confirmation)")
-            return target_link, "hub_sent"
+            await append_chat_history(target_id, "model", f"(Generated & sent single channel link for {pending_cname})")
+            return target_link, f"single_{pending_cname}"
 
-        # Legacy single-channel flow during Maintain Mode
-        user_doc = await users_col.find_one({"_id": target_id}) or {}
-        existing_link = user_doc.get("active_vip_link")
-        if await is_user_currently_vip(target_id):
-            await bot.send_message(target_id, f"{ALREADY_VIP_REPLY}\n\n{existing_link}" if existing_link else ALREADY_VIP_REPLY, link_preview=False)
-            return target_link, "already_vip"
-        if existing_link:
-            await bot.send_message(target_id, f"{LEGACY_VIP_LINK_CONFIRMED_TEXT}\n{existing_link}", link_preview=False)
-            return target_link, "reused"
-
-        raw_name = " ".join(filter(None, [getattr(target_entity, "first_name", ""), getattr(target_entity, "last_name", "")])).strip()
-        invite = await bot(functions.messages.ExportChatInviteRequest(
-            peer=VIP_CHANNEL_ID,
-            request_needed=True,
-            title=(raw_name or f"User_{target_id}")[:32]
-        ))
-        await bot.send_message(target_id, f"{LEGACY_VIP_LINK_CONFIRMED_TEXT}\n{invite.link}", link_preview=False)
+        await bot.send_message(
+            target_id,
+            f"{VIP_LINK_CONFIRMED_TEXT}\n{HUB_CHANNEL_LINK}",
+            link_preview=False
+        )
         await cancel_payment_reminder(target_id)
         await users_col.update_one(
             {"_id": target_id},
@@ -1006,11 +938,12 @@ async def send_vip_invite_to_user(target_id: int):
                 "awaiting_slip": False,
                 "approved_for_vip": True,
                 "vip_link_sent": True,
-                "active_vip_link": invite.link
+                "active_vip_link": HUB_CHANNEL_LINK
             }},
             upsert=True
         )
-        return target_link, "created"
+        await append_chat_history(target_id, "model", "(Sent VIP Hub Channel Link after payment confirmation)")
+        return target_link, "hub_sent"
 
 
 async def delete_proof_album_ids(user_id: int, ids_part: str):
@@ -1098,11 +1031,7 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None, include_fo
         sent_ids = await send_protected_media_group(user_id, proof_ids, keep_captions=False)
         if not sent_ids:
             return False
-        if alert_event:
-            try:
-                await alert_event.delete()
-            except Exception:
-                pass
+
         all_to_delete = list(sent_ids)
         if include_footer:
             ids_str = ",".join(map(str, sent_ids))
@@ -1110,17 +1039,24 @@ async def send_payment_proofs_to_user(user_id: int, alert_event=None, include_fo
                 [Button.inline(BTN_REQUEST_BANK, f"req_pay_proofs_{ids_str}".encode())],
                 [Button.inline(BTN_BACK, f"back_proofs_{ids_str}".encode())]
             ]
-            footer_msg = await bot.send_message(user_id, PROOFS_FOOTER_TEXT, buttons=footer_btns)
+            footer_msg = await bot.send_message(user_id, PROOFS_FOOTER_TEXT, buttons=footer_btns, parse_mode="md")
             all_to_delete.append(footer_msg.id)
+
+        if alert_event:
+            try:
+                await alert_event.delete()
+            except Exception:
+                pass
+
         await schedule_delete(user_id, all_to_delete, hours=3)
         await append_chat_history(user_id, "model", "(Sent Payment Proofs Album to User)")
         return True
     except Exception as e:
-        logger.error(f"Error sending payment proofs: {e}")
+        logger.error(f"Error sending payment proofs: {e}", exc_info=True)
         return False
 
 
-async def send_samples_to_user(user_id: int, alert_event=None, include_footer: bool = False) -> bool:
+async def send_samples_to_user(user_id: int, alert_event=None, include_footer: bool = True) -> bool:
     sample_ids = await get_setting("sample_msg_ids", [])
     if not sample_ids:
         if alert_event:
@@ -1132,11 +1068,7 @@ async def send_samples_to_user(user_id: int, alert_event=None, include_footer: b
         sent_ids = await send_protected_media_group(user_id, sample_ids, keep_captions=True, source_chat_key="sample_source_chat_id")
         if not sent_ids:
             return False
-        if alert_event:
-            try:
-                await alert_event.delete()
-            except Exception:
-                pass
+
         all_to_delete = list(sent_ids)
         if include_footer:
             ids_str = ",".join(map(str, sent_ids))
@@ -1144,13 +1076,20 @@ async def send_samples_to_user(user_id: int, alert_event=None, include_footer: b
                 [Button.inline(BTN_REQUEST_BANK, f"req_pay_proofs_{ids_str}".encode())],
                 [Button.inline(BTN_BACK, f"back_proofs_{ids_str}".encode())]
             ]
-            footer_msg = await bot.send_message(user_id, SAMPLES_FOOTER_TEXT, buttons=footer_btns)
+            footer_msg = await bot.send_message(user_id, SAMPLES_FOOTER_TEXT, buttons=footer_btns, parse_mode="md")
             all_to_delete.append(footer_msg.id)
+
+        if alert_event:
+            try:
+                await alert_event.delete()
+            except Exception:
+                pass
+
         await schedule_delete(user_id, all_to_delete, hours=3)
         await append_chat_history(user_id, "model", "(Sent Channel Sample Albums with Captions to User)")
         return True
     except Exception as e:
-        logger.error(f"Error sending samples: {e}")
+        logger.error(f"Error sending samples: {e}", exc_info=True)
         return False
 
 
@@ -1169,7 +1108,7 @@ async def classify_uploaded_image(msg) -> dict:
             "You are a strict payment verification inspector. Classify this image into ONE category:\n"
             "1. 'payment_slip': Clear, genuine bank deposit receipt, ATM/CDM slip, Sri Lankan mobile banking/e-wallet screenshot "
             "(Commercial, Peoples, BOC, Sampath, HNB, Seylan, NDB, Frimi, Solo, iPay, Genie, eZ Cash, mCash), OR international remittance receipt "
-            "clearly showing a COMPLETED transaction with a positive paid amount of at least LKR 500 (covers both Rs. 500 promo and Rs. 1,000 normal package).\n"
+            "clearly showing a COMPLETED transaction with a positive paid amount of at least LKR 500 (covers both Rs. 500 promo/single and Rs. 1,000 normal package).\n"
             "2. 'unclear_slip': Looks like a bank/payment screen, but blurry, cropped, shows 0.00/pending, or under LKR 500.\n"
             "3. 'not_a_slip': Not a payment receipt (screenshot, selfie, meme, notes, etc.). Add a short 'summary'.\n"
             'Respond ONLY with valid JSON: {"category": "payment_slip" | "unclear_slip" | "not_a_slip", "summary": "..."}'
@@ -1203,13 +1142,13 @@ async def classify_uploaded_image(msg) -> dict:
 
 
 # ---------------- GEMINI AI ENGINE ----------------
-async def generate_gemini_reply(user_message: str, user_doc: dict, use_new_flow: bool = True):
+async def generate_gemini_reply(user_message: str, user_doc: dict):
     if not GEMINI_API_KEY or not user_message:
         return None
 
     now = datetime.now(timezone.utc)
     promo_on = await is_promo_mode()
-    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT) if use_new_flow else LEGACY_VIP_TEXT
+    vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
     ai_rules = await get_setting("ai_rules", DEFAULT_AI_RULES)
     auto_pilot_on = await is_auto_pilot_enabled()
     awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
@@ -1223,18 +1162,18 @@ async def generate_gemini_reply(user_message: str, user_doc: dict, use_new_flow:
     bank_currently_visible = bool(user_doc.get("bank_msg_visible", False) and last_bank and (now - last_bank) < timedelta(hours=1))
     script_hint = detect_script_hint(user_message)
     history_summary = format_history_summary(user_doc)
-    active_price_note = "PROMO ACTIVE: Rs. 500/- for the full package!" if promo_on else ("NORMAL FIXED PRICE: Rs. 1,000/- for all 7 VIP channels." if use_new_flow else "Price: Rs. 500/-")
+    active_price_note = "PROMO ACTIVE: Rs. 500/- for the full package!" if promo_on else "NORMAL FIXED PRICE: Rs. 1,000/- for all 7 VIP channels."
 
     system_prompt = (
         "You are a concise, natural Sri Lankan assistant chatting on Telegram.\n"
         f"- Detected user script: {script_hint}. Strictly match script (Singlish -> English letters ONLY; Sinhala -> Sinhala Unicode; English -> English).\n"
         "- Keep replies VERY short (1-2 lines max, no essays/paragraphs).\n"
-        "- When an admin needs to check/act (discount, single channel, unclear slip, no slip, link issue), use natural third-person phrasing like 'admin balala reply karawi' adapted to the context — NOT a fixed template.\n"
+        "- When an admin needs to check/act (unclear slip, no slip, link issue), use natural third-person phrasing like 'admin balala reply karawi' adapted to the context — NOT a fixed template.\n"
         "- NEVER write bank account numbers or URLs/links inside your text reply.\n"
         f"- CURRENT PRICE: {active_price_note}\n"
         f"- bank_currently_visible={bank_currently_visible}\n"
         "- If bank_currently_visible=True: do NOT set send_bank=true for status updates; only if user explicitly asks to see it again.\n"
-        "- If user asks for discount or Rs. 500 single channel: set needs_discount_alert=true and tell them briefly admin will check and reply.\n"
+        "- If user asks for discount or Rs. 500 single channel: set needs_discount_alert=true.\n"
         "- If user says they paid WITHOUT a slip: set needs_manual_check=true and tell them briefly without a slip it won't auto-approve so admin will check and reply.\n"
         "- If user closes chat ('hari', 'ok', 'thanks'), reply in 2-3 words ('Ela mchn.' / 'Hari mchn.') with all flags false.\n\n"
         f"VIP DETAILS:\n{vip_text}\n\n"
@@ -1553,7 +1492,7 @@ async def cmd_sendsamples(event):
         await event.reply(ADMIN_REPLY_CMD_WARNING)
         return
     try:
-        if await send_samples_to_user(target_id):
+        if await send_samples_to_user(target_id, include_footer=True):
             target_link = format_user_link(await bot.get_entity(target_id))
             await event.reply(f"🖼 **Samples Sent** • {target_link}", parse_mode="md")
         else:
@@ -1718,17 +1657,16 @@ async def start_command_check(event):
         )
 
     param = parts[1].lower() if len(parts) > 1 else ""
-    btns = await get_main_buttons_for_user(sender.id)
 
     if param == "proofs":
-        await send_payment_proofs_to_user(sender.id)
-    elif param == "samples" and await is_new_flow_user(sender.id):
+        await send_payment_proofs_to_user(sender.id, include_footer=True)
+    elif param == "samples":
         await send_samples_to_user(sender.id, include_footer=True)
     elif param == "vip":
-        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT) if await is_new_flow_user(sender.id) else LEGACY_VIP_TEXT
+        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         await event.respond(vip_text, buttons=[[Button.inline(BTN_REQUEST_BANK, b"req_pay")], [Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
     else:
-        await event.respond(WELCOME_TEXT, buttons=btns, parse_mode="md")
+        await event.respond(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
     raise events.StopPropagation
 
 
@@ -1744,24 +1682,22 @@ async def callback_handler(event):
 
     # ---- USER BUTTONS ----
     if data == "main_menu":
-        btns = await get_main_buttons_for_user(user_id)
-        await event.edit(WELCOME_TEXT, buttons=btns, parse_mode="md")
+        await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
 
     elif data == "vip_details":
-        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT) if await is_new_flow_user(user_id) else LEGACY_VIP_TEXT
+        vip_text = await get_setting("vip_text", DEFAULT_VIP_TEXT)
         await event.edit(vip_text, buttons=[[Button.inline(BTN_REQUEST_BANK, b"req_pay")], [Button.inline(BTN_BACK, b"main_menu")]], parse_mode="md")
 
     elif data == "channel_samples":
         await send_samples_to_user(user_id, alert_event=event, include_footer=True)
 
     elif data == "payment_proofs":
-        await send_payment_proofs_to_user(user_id, alert_event=event)
+        await send_payment_proofs_to_user(user_id, alert_event=event, include_footer=True)
 
     elif data.startswith("back_proofs_"):
         ids_part = data.replace("back_proofs_", "", 1)
         await delete_proof_album_ids(user_id, ids_part)
-        btns = await get_main_buttons_for_user(user_id)
-        await event.edit(WELCOME_TEXT, buttons=btns, parse_mode="md")
+        await event.edit(WELCOME_TEXT, buttons=MAIN_BUTTONS, parse_mode="md")
 
     elif data == "req_pay" or data.startswith("req_pay_proofs_"):
         if data.startswith("req_pay_proofs_"):
@@ -1820,6 +1756,52 @@ async def callback_handler(event):
             admin_msg = await send_to_admin_inbox(user_id, f"🏦 **Bank Details Sent ({bank_label})** • {user_link}", parse_mode="md")
             await msg_map_col.insert_one({"admin_msg_id": admin_msg.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
 
+    elif data.startswith("pickch_"):
+        ch_key = data.replace("pickch_", "", 1)
+        if ch_key in VIP_CHANNELS:
+            u_doc = await users_col.find_one({"_id": user_id}, {"pending_single_channel": 1}) or {}
+            prev_cid = u_doc.get("pending_single_channel")
+            cname, cid = VIP_CHANNELS[ch_key]
+
+            if prev_cid == cid:
+                await event.answer(f"✅ දැනටමත් {cname} තෝරලා තියෙන්නේ!")
+                return
+
+            await users_col.update_one(
+                {"_id": user_id},
+                {"$set": {"pending_single_channel": cid, "pending_single_channel_name": cname}},
+                upsert=True
+            )
+
+            ch_btns = [
+                [Button.inline(f"{'✅' if c == cid else '📺'} {n}", f"pickch_{k}".encode())]
+                for k, (n, c) in VIP_CHANNELS.items()
+            ]
+            await event.edit(
+                f"🎯 **තෝරාගත් Channel එක: {cname}** (Rs. 500)\n"
+                f"වෙන එකක් ඕනෙ නම් පහළින් මාරු කරගන්න.\n"
+                f"ඊළඟට Bank එක තෝරලා payment එක කරලා slip එක එවන්න.",
+                buttons=ch_btns,
+                parse_mode="md"
+            )
+
+            user_link = format_user_link(sender)
+            if not prev_cid:
+                await send_bank_select_to_user(user_id)
+                await send_to_admin_inbox(
+                    user_id,
+                    f"🎯 **User Selected Single Channel** • {user_link}\n└ 📺 **{cname}** (Rs. 500) — waiting for slip",
+                    parse_mode="md"
+                )
+            else:
+                await send_to_admin_inbox(
+                    user_id,
+                    f"🔄 **User Changed Single Channel** • {user_link}\n└ 📺 **{cname}** (Rs. 500)",
+                    parse_mode="md"
+                )
+
+            await event.answer(f"Selected: {cname} ✅")
+
     # ---- ADMIN PANEL & SUB-MENUS ----
     elif user_id == ADMIN_ID and data == "admin_cancel_input":
         admin_input_mode = None
@@ -1842,33 +1824,6 @@ async def callback_handler(event):
             await event.answer("Updated ✅")
         except MessageNotModifiedError:
             await event.answer("Already up to date ✅")
-
-    elif user_id == ADMIN_ID and data == "panel_maintain_menu":
-        text, buttons = await build_maintain_menu()
-        await event.edit(text, buttons=buttons, parse_mode="md")
-
-    elif user_id == ADMIN_ID and data == "toggle_maintain":
-        await set_setting("maintain_mode", not await is_maintain_mode())
-        text, buttons = await build_maintain_menu()
-        await event.edit(text, buttons=buttons, parse_mode="md")
-        await event.answer("Maintain Mode Updated ✅")
-
-    elif user_id == ADMIN_ID and data == "panel_test_users":
-        text, buttons = await build_test_users_menu()
-        await event.edit(text, buttons=buttons, parse_mode="md")
-
-    elif user_id == ADMIN_ID and data == "add_test_user_btn":
-        admin_input_mode = "add_test_user"
-        await event.answer()
-        await event.respond("🧪 Send the numeric **Telegram User ID** to add as a Test User:", buttons=CANCEL_INPUT_BUTTONS, parse_mode="md")
-
-    elif user_id == ADMIN_ID and data.startswith("remtest_"):
-        rem_uid = int(data.replace("remtest_", "", 1))
-        test_ids = [x for x in await get_test_user_ids() if x != rem_uid]
-        await set_setting("test_user_ids", test_ids)
-        text, buttons = await build_test_users_menu()
-        await event.edit(text, buttons=buttons, parse_mode="md")
-        await event.answer(f"Removed {rem_uid}")
 
     elif user_id == ADMIN_ID and data == "panel_vip_details":
         admin_input_mode = "vip"
@@ -1942,7 +1897,7 @@ async def callback_handler(event):
 
         elif action == "samples":
             await event.answer("Sending Samples...")
-            if await send_samples_to_user(target_id):
+            if await send_samples_to_user(target_id, include_footer=True):
                 await send_to_admin_inbox(target_id, f"🖼 **Samples Sent** • {target_link}", parse_mode="md")
             else:
                 await event.answer("⚠️ No saved samples found!", alert=True)
@@ -1954,7 +1909,7 @@ async def callback_handler(event):
 
         elif action == "proofs":
             await event.answer("Sending Proofs...")
-            if await send_payment_proofs_to_user(target_id, include_footer=False):
+            if await send_payment_proofs_to_user(target_id, include_footer=True):
                 await send_to_admin_inbox(target_id, f"✅ **Proofs Sent** • {target_link}", parse_mode="md")
             else:
                 await event.answer("⚠️ No saved proofs found!", alert=True)
@@ -2174,8 +2129,7 @@ async def process_merged_ai_messages(user_id: int):
         ai_in_flight.add(user_id)
         try:
             await send_typing_safely(user_id)
-            use_new_flow = await is_new_flow_user(user_id)
-            ai_result = await generate_gemini_reply(combined_text, user_doc, use_new_flow=use_new_flow)
+            ai_result = await generate_gemini_reply(combined_text, user_doc)
             user_link = format_user_link(sender)
 
             if not ai_result or not ai_result.get("reply"):
@@ -2185,6 +2139,7 @@ async def process_merged_ai_messages(user_id: int):
 
             reply_text = ai_result["reply"]
             low_user = combined_text.lower().strip()
+            low_reply = reply_text.lower()
             auto_pilot_on = await is_auto_pilot_enabled()
             awaiting_buy = bool(user_doc.get("awaiting_buy_confirm", False))
             link_already_sent = bool(user_doc.get("vip_link_sent", False) or user_doc.get("active_vip_link"))
@@ -2193,22 +2148,30 @@ async def process_merged_ai_messages(user_id: int):
 
             actions_taken = []
 
-            # Discount / Rs. 500 single-channel keyword guard + AI flag
+            # Discount / Rs. 500 single-channel request -> Auto-send Channel List directly to user
             needs_discount = bool(ai_result.get("needs_discount_alert", False) or is_discount_or_single_ch_request(combined_text))
-            if needs_discount and not is_vip:
+            if needs_discount and not is_vip and not link_already_sent:
                 last_disc = user_doc.get("last_discount_alert")
                 if last_disc and last_disc.tzinfo is None:
                     last_disc = last_disc.replace(tzinfo=timezone.utc)
                 if not last_disc or (now - last_disc) > timedelta(minutes=10):
-                    d_msg = await send_to_admin_inbox(
+                    await bot.send_message(
                         user_id,
-                        f"🏷 **Discount / Single Channel (Rs.500) Request** • {user_link}\n└ 📝 Msg: `{combined_text[:120]}`",
-                        buttons=[[Button.inline("🎯 Allow 1 Ch", f"qa_allowmenu_{user_id}".encode()), Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න (වෙන එකක් ඕනෙ නම් පස්සෙ මාරු කරගන්නත් පුළුවන්):",
                         parse_mode="md"
                     )
-                    await msg_map_col.insert_one({"admin_msg_id": d_msg.id, "user_id": user_id, "created_at": now})
+                    await asyncio.sleep(0.5)
+                    ch_btns = [[Button.inline(f"📺 {cname}", f"pickch_{key}".encode())] for key, (cname, _) in VIP_CHANNELS.items()]
+                    await bot.send_message(
+                        user_id,
+                        "🎯 **පහළින් Channel එක තෝරන්න:**",
+                        buttons=ch_btns,
+                        parse_mode="md"
+                    )
                     await users_col.update_one({"_id": user_id}, {"$set": {"last_discount_alert": now}}, upsert=True)
-                    actions_taken.append("🏷 Alerted Admin (Discount/Single Ch)")
+                    await append_chat_history(user_id, "model", "(Auto-sent Single Channel Selection Buttons - Rs. 500)")
+                    actions_taken.append("🎯 Auto-sent Channel List (Rs. 500)")
+                    reply_text = ""
 
             wants_bank = False if (link_already_sent or is_vip or closing_chat or needs_discount) else ai_result.get("send_bank", False)
             wants_boc = bool(ai_result.get("send_boc_bank", False) or is_explicit_boc_request(combined_text))
@@ -2234,12 +2197,22 @@ async def process_merged_ai_messages(user_id: int):
                 ai_sent_user_msg_ids = [sent_ai.id] if sent_ai else []
                 await append_chat_history(user_id, "model", reply_text)
 
-            if ai_result.get("send_samples", False) or "sample" in low_user:
+            ai_promised_samples = (
+                "sample" in low_reply
+                or "sample" in low_user
+                or "smpl" in low_user
+                or "ss" in low_user.split()
+                or "screenshot" in low_user
+                or "screen shot" in low_user
+                or "mnwd tiyenne" in low_user
+                or "monawada thiyenne" in low_user
+            )
+            if ai_result.get("send_samples", False) or ai_promised_samples:
                 last_s = user_doc.get("last_samples_sent")
                 if last_s and last_s.tzinfo is None:
                     last_s = last_s.replace(tzinfo=timezone.utc)
                 if not last_s or (now - last_s) > timedelta(minutes=15):
-                    if await send_samples_to_user(user_id):
+                    if await send_samples_to_user(user_id, include_footer=True):
                         await users_col.update_one({"_id": user_id}, {"$set": {"last_samples_sent": now}}, upsert=True)
                         actions_taken.append("🖼 Samples")
 
@@ -2248,7 +2221,7 @@ async def process_merged_ai_messages(user_id: int):
                 if last_p and last_p.tzinfo is None:
                     last_p = last_p.replace(tzinfo=timezone.utc)
                 if not last_p or (now - last_p) > timedelta(minutes=15):
-                    if await send_payment_proofs_to_user(user_id, include_footer=False):
+                    if await send_payment_proofs_to_user(user_id, include_footer=True):
                         await users_col.update_one({"_id": user_id}, {"$set": {"last_proofs_sent": now}}, upsert=True)
                         actions_taken.append("✅ Proofs")
 
@@ -2306,21 +2279,6 @@ async def private_message_router(event):
                         await event.reply(f"📥 Added ({count} items). Send next album or tap **✅ Done**:", buttons=MEDIA_COLLECT_BUTTONS, parse_mode="md")
                 else:
                     await event.reply("⚠️ Send photo/video media, or tap **❌ Cancel**:", buttons=CANCEL_INPUT_BUTTONS, parse_mode="md")
-                return
-
-            if mode == "add_test_user":
-                raw = (event.text or "").strip()
-                if raw.isdigit():
-                    uid = int(raw)
-                    test_ids = await get_test_user_ids()
-                    if uid not in test_ids:
-                        test_ids.append(uid)
-                        await set_setting("test_user_ids", test_ids)
-                    admin_input_mode = None
-                    text, buttons = await build_test_users_menu()
-                    await event.reply(f"✅ Added `{uid}` as Test User!\n\n{text}", buttons=buttons, parse_mode="md")
-                else:
-                    await event.reply("⚠️ Please send a numeric User ID only:", buttons=CANCEL_INPUT_BUTTONS)
                 return
 
             if mode == "vip" and event.text:
