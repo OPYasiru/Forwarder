@@ -85,32 +85,32 @@ BTN_DONE_INLINE = "✅ Done"
 # 4. Default VIP Details (7-Channel Full Package)
 DEFAULT_VIP_TEXT = (
     "💎 **VIP Full Package (Channels 7)**\n"
-    "1. VIP Main (8000+ Video — ශ්‍රී ලංකන් ලීක් වීඩියෝ පමණි)\n"
-    "2. Hidden Camera (1000+ Video)\n"
-    "3. SL Live Show (500+ Video)\n"
-    "4. SPA VIP\n"
-    "5. Anty VIP (1600+ Video — ඇන්ටි සීන්)\n"
-    "6. SL Couple Share (1000+ Video)\n"
-    "7. Hot Lanka VIP\n\n"
-    "• Direct videos & photos (no link ads)\n"
-    "• Daily new uploads • Lifetime access\n"
-    "• **Fixed Price: Rs. 1,000/-**\n\n"
+    "✅ VIP Main 6500+ Video (ශ්‍රි ලංකන් ලීක් වීඩියෝ පමණි)\n"
+    "✅ Hidden Camera 1000+ Video (හොරෙන් රෙකෝඩ් කරපුවා, ගවුම් අස්සෙන්, නාන විඩියෝ)\n"
+    "✅ SL Live Show 1500+ Video\n"
+    "✅ SPA VIP 100+ Video\n"
+    "✅ Anty VIP 1000+ Video (ඇන්ටි සීන්)\n"
+    "✅ SL Couple Share 900+ Video\n"
+    "✅ Hot Lanka VIP 2500+ Video\n\n"
+    "🚫 Direct videos & photos (no link ads)\n"
+    "📥 Daily new uploads ♾️ Lifetime access\n"
+    "💰 **Fixed Price: Rs. 1,000/-**\n\n"
     "**මිල: රු. 1,000/- (Channels 7 ටම එකපාර)**"
 )
 
 # Promo Mode ON වෙද්දී auto පෙන්නන Rs. 500 Offer VIP Details
 PROMO_VIP_TEXT = (
     "🔥 **LIMITED OFFER — VIP Full Package (Channels 7)**\n"
-    "1. VIP Main (8000+ Video — ශ්‍රී ලංකන් ලීක් වීඩියෝ පමණි)\n"
-    "2. Hidden Camera (1000+ Video)\n"
-    "3. SL Live Show (500+ Video)\n"
-    "4. SPA VIP\n"
-    "5. Anty VIP (1600+ Video — ඇන්ටි සීන්)\n"
-    "6. SL Couple Share (1000+ Video)\n"
-    "7. Hot Lanka VIP\n\n"
-    "• Direct videos & photos (no link ads)\n"
-    "• Daily new uploads • Lifetime access\n"
-    "• ~~Rs. 1,000/-~~ → **Offer Price: Rs. 500/-**\n\n"
+    "✅ VIP Main 6500+ Video (ශ්‍රි ලංකන් ලීක් වීඩියෝ පමණි)\n"
+    "✅ Hidden Camera 1000+ Video (හොරෙන් රෙකෝඩ් කරපුවා, ගවුම් අස්සෙන්, නාන විඩියෝ)\n"
+    "✅ SL Live Show 1500+ Video\n"
+    "✅ SPA VIP 100+ Video\n"
+    "✅ Anty VIP 1000+ Video (ඇන්ටි සීන්)\n"
+    "✅ SL Couple Share 900+ Video\n"
+    "✅ Hot Lanka VIP 2500+ Video\n\n"
+    "🚫 Direct videos & photos (no link ads)\n"
+    "📥 Daily new uploads ♾️ Lifetime access\n"
+    "💰 ~~Rs. 1,000/-~~ → **Offer Price: Rs. 500/-**\n\n"
     "**මිල: රු. 500/- (Offer — Channels 7 ටම එකපාර)**"
 )
 
@@ -930,7 +930,7 @@ async def send_vip_invite_to_user(target_id: int):
 
             await bot.send_message(
                 target_id,
-                f"**Payment confirmed!** 💵\nඔයා තෝරපු **{pending_cname}** channel එකට පහළ link එකෙන් join request දාන්න — Bot එකෙන් auto-approve වෙනවා:\n{single_link}",
+                f"**Payment confirmed!** 💵\nඔයා තෝරපු **{pending_cname}** channel එකට පහළ link එකෙන් join request දාන්න:\n{single_link}",
                 link_preview=False
             )
             await cancel_payment_reminder(target_id)
@@ -2212,7 +2212,7 @@ async def process_merged_ai_messages(user_id: int):
                 if not last_disc or (now - last_disc) > timedelta(minutes=10):
                     await bot.send_message(
                         user_id,
-                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න (වෙන එකක් ඕනෙ නම් පස්සෙ මාරු කරගන්නත් පුළුවන්):",
+                        "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න:",
                         parse_mode="md"
                     )
                     await asyncio.sleep(0.5)
