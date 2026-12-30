@@ -42,7 +42,8 @@ GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 # ==============================================================================
 # ---------------- CHANNELS 7 + HUB CHANNEL CONFIGURATION ----------------------
 # ==============================================================================
-HUB_CHANNEL_LINK = "https://t.me/+GH2LFKmB3PUzOTll"
+HUB_CHANNEL_ID = -1006091934145  # Full Pack Owners
+HUB_CHANNEL_LINK = "https://t.me/+GH2LFKmB3PUzOTll"  # Fallback only
 
 VIP_CHANNELS = {
     "vip_main": ("VIP Main", -1005951918944),
@@ -950,9 +951,27 @@ async def send_vip_invite_to_user(target_id: int):
             await append_chat_history(target_id, "model", f"(Generated & sent single channel link for {pending_cname})")
             return target_link, f"single_{pending_cname}"
 
+        raw_name = " ".join(filter(None, [
+            getattr(target_entity, "first_name", ""),
+            getattr(target_entity, "last_name", "")
+        ])).strip()
+        link_title = (raw_name or f"User_{target_id}")[:32]
+
+        hub_link = HUB_CHANNEL_LINK
+        if HUB_CHANNEL_ID:
+            try:
+                invite = await bot(functions.messages.ExportChatInviteRequest(
+                    peer=HUB_CHANNEL_ID,
+                    request_needed=True,
+                    title=link_title
+                ))
+                hub_link = invite.link
+            except Exception as e:
+                logger.warning(f"Unique hub link generation failed, using fallback: {e}")
+
         await bot.send_message(
             target_id,
-            f"{VIP_LINK_CONFIRMED_TEXT}\n{HUB_CHANNEL_LINK}",
+            f"{VIP_LINK_CONFIRMED_TEXT}\n{hub_link}",
             link_preview=False
         )
         await cancel_payment_reminder(target_id)
@@ -964,13 +983,13 @@ async def send_vip_invite_to_user(target_id: int):
                     "awaiting_slip": False,
                     "approved_for_vip": True,
                     "vip_link_sent": True,
-                    "active_vip_link": HUB_CHANNEL_LINK
+                    "active_vip_link": hub_link
                 },
                 "$unset": {"pending_single_channel": "", "pending_single_channel_name": ""}
             },
             upsert=True
         )
-        await append_chat_history(target_id, "model", "(Sent VIP Hub Channel Link after payment confirmation)")
+        await append_chat_history(target_id, "model", "(Sent unique VIP Hub Channel Link after payment confirmation)")
         return target_link, "hub_sent"
 
 
