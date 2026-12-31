@@ -1,7 +1,7 @@
 import os
 import re
 import json
-import base64 
+import base64
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
@@ -129,7 +129,7 @@ DEFAULT_BOC_TEXT = (
     "Name: XXXX"
 )
 
-BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.**\n ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
+BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
 BANK_SELECT_TEXT = "🏦 **පහසු Bank එකක් select කරන්න:**"
 BANK_SELECT_BUTTONS = [
@@ -201,7 +201,7 @@ PAYMENT_REMINDER_6H_TEXT = "Payment එක කරනවද.."
 
 # Single Channel (Rs. 500) Messages
 SINGLE_CH_INTRO_TEXT = "එක channel එකක් විතරක් Rs. 500 ට ගන්න පුළුවන් mchn, කැමති එකක් තෝරගන්න:"
-SINGLE_CH_HEADER_TEXT = "🎯 **පහළින් Channel එක Touch කරලා Select කරන්න:**"
+SINGLE_CH_HEADER_TEXT = "🎯 **පහළින් Channel එක තෝරන්න:**"
 SINGLE_CH_PROMO_ALERT_TEXT = "🔥 Offer ON! Rs. 500 ට Channels 7 ම ලැබෙනවා — වෙනම තෝරන්න ඕනෙ නැහැ!"
 SINGLE_CH_SELECTED_TEMPLATE = (
     "🎯 **තෝරාගත් Channel එක: {cname}** (Rs. 500)\n"
@@ -1433,7 +1433,7 @@ async def vip_member_action(event):
                 if tid:
                     try:
                         raw_nm = (udoc.get("name") or "User").lstrip("👤👑 ").strip() or "User"
-                        edit_url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){BOT_TOKEN}/editForumTopic"
+                        edit_url = f"https://api.telegram.org/bot{BOT_TOKEN}/editForumTopic"
                         async with ClientSession() as session:
                             await session.post(edit_url, json={"chat_id": ADMIN_GROUP_ID, "message_thread_id": int(tid), "name": raw_nm[:120], "icon_custom_emoji_id": "5235579393115438657"}, timeout=10)
                     except Exception:
@@ -2148,7 +2148,81 @@ async def handle_slip_received(user_id: int, sender, user_doc: dict, slip_msg=No
 
             review_msg = await send_to_admin_inbox(
                 user_id,
-                f"⚠️ **Slip Needs Manual Check** • {user_link}\n└ ❓ Unclear / <Rs.500 "") "").lower())] "", ""}}) "(Uploaded "created_at": "mime_type", "model", "night_msg_sent": "pdf" "user", "user_id": # (`{status}`)", (getattr(m.document, (m.document (now (reply_event.respond(SLIP_RECEIVED_AUTO_REPLY, ) )) **Payment **VIP - / 10 6 AM Access Exception False) False): Granted** Invite Link", None) None: PM Payment Photo/PDF)") Received** SLIP_RECEIVED_AUTO_REPLY) SLIP_RECEIVED_AUTO_REPLY, Sent Slip Stay True}}, VIP Valid Waiting []) _, above", active and append_chat_history(user_id, as async asyncio.sleep(1.5) asyncio.sleep(2.0) auto_notif="await" auto_notif.id, auto_pilot_on: await bot.send_message(user_id, buttons="[[Button.inline(BTN_ADMIN_SEND_VIP," cancel_payment_reminder(user_id) check datetime.now(timezone.utc)}) def during e: else else: error: except f"send_vip_{user_id}".encode())]], f"💎 f"🧾 for forward_to_admin_inbox(user_id, handle_slip_received(user_id, if in is is_night_time_sl(): is_user_currently_vip(user_id): last_reply last_reply) last_reply.tzinfo link logger.error(f"Auto m m.id) m.photo m: messages messages, messages.sort(key="lambda" messages: messages[0].get_sender() msg_map_col.insert_one({"admin_msg_id": night_hold not now="datetime.now(timezone.utc)" or parse_mode="md" photo process_user_album(key): reply_event return review_msg.id, send_to_admin_inbox( send_typing_safely(user_id) send_vip_invite_to_user(user_id) sender="sender)" sender, silent slip_action="await" slip_action.id, slip_candidates="[m" slip_candidates: slip_msg="slip_candidates[0])" status="await" try: unverified upsert="True)" user_album_tasks.pop(key, user_doc="await" user_doc, user_doc.get("awaiting_slip", user_doc.get("night_hold", user_doc.get("slip_confirmed", user_id="key[0]" user_id, user_id}) user_id}, users_col.find_one({"_id": users_col.update_one({"_id": {"$set": {"$unset": {"night_hold": {"slip_confirmed": {e}") {user_link}\n└ {} – — • ⏳ ✅> timedelta(hours=12):
+                f"⚠️ **Slip Needs Manual Check** • {user_link}\n└ ❓ Unclear / <Rs.500 / unverified — check photo above",
+                buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                parse_mode="md"
+            )
+            await msg_map_col.insert_one({"admin_msg_id": review_msg.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
+            return
+
+    await append_chat_history(user_id, "user", "(Uploaded Valid Payment Slip Photo/PDF)")
+
+    if auto_pilot_on:
+        await cancel_payment_reminder(user_id)
+        try:
+            await send_typing_safely(user_id)
+            await asyncio.sleep(2.0)
+            _, status = await send_vip_invite_to_user(user_id)
+            auto_notif = await send_to_admin_inbox(
+                user_id,
+                f"💎 **VIP Access Granted** • {user_link}\n└ ✅ Sent (`{status}`)",
+                parse_mode="md"
+            )
+            await msg_map_col.insert_one({"admin_msg_id": auto_notif.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
+        except Exception as e:
+            logger.error(f"Auto VIP link error: {e}")
+            slip_action = await send_to_admin_inbox(
+                user_id,
+                f"🧾 **Payment Slip Received** • {user_link}\n└ ⏳ Waiting for VIP Invite Link",
+                buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+                parse_mode="md"
+            )
+            await msg_map_col.insert_one({"admin_msg_id": slip_action.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
+    else:
+        await cancel_payment_reminder(user_id)
+        slip_action = await send_to_admin_inbox(
+            user_id,
+            f"🧾 **Payment Slip Received** • {user_link}\n└ ⏳ Waiting for VIP Invite Link",
+            buttons=[[Button.inline(BTN_ADMIN_SEND_VIP, f"send_vip_{user_id}".encode())]],
+            parse_mode="md"
+        )
+        await msg_map_col.insert_one({"admin_msg_id": slip_action.id, "user_id": user_id, "created_at": datetime.now(timezone.utc)})
+        if not user_doc.get("slip_confirmed", False):
+            await (reply_event.respond(SLIP_RECEIVED_AUTO_REPLY, parse_mode="md") if reply_event else bot.send_message(user_id, SLIP_RECEIVED_AUTO_REPLY, parse_mode="md"))
+            await append_chat_history(user_id, "model", SLIP_RECEIVED_AUTO_REPLY)
+            await users_col.update_one({"_id": user_id}, {"$set": {"slip_confirmed": True}}, upsert=True)
+
+
+async def process_user_album(key):
+    await asyncio.sleep(1.5)
+    messages = user_album_buffer.pop(key, [])
+    user_album_tasks.pop(key, None)
+    if not messages:
+        return
+    messages.sort(key=lambda m: m.id)
+    user_id = key[0]
+    sender = await messages[0].get_sender()
+    user_doc = await users_col.find_one({"_id": user_id}) or {}
+    await forward_to_admin_inbox(user_id, messages, sender=sender)
+
+    slip_candidates = [m for m in messages if m.photo or (m.document and "pdf" in (getattr(m.document, "mime_type", "") or "").lower())]
+    if user_doc.get("awaiting_slip", False) and slip_candidates:
+        await handle_slip_received(user_id, sender, user_doc, slip_msg=slip_candidates[0])
+        return
+
+    if await is_user_currently_vip(user_id):
+        return
+
+    if user_doc.get("night_hold", False):
+        if is_night_time_sl():
+            return
+        await users_col.update_one({"_id": user_id}, {"$unset": {"night_hold": "", "night_msg_sent": ""}})
+
+    now = datetime.now(timezone.utc)
+    last_reply = user_doc.get("last_auto_reply")
+    if last_reply and last_reply.tzinfo is None:
+        last_reply = last_reply.replace(tzinfo=timezone.utc)
+    if not last_reply or (now - last_reply) > timedelta(hours=12):
         await bot.send_message(user_id, FIRST_MSG_AUTO_REPLY, parse_mode="md")
         await users_col.update_one({"_id": user_id}, {"$set": {"last_auto_reply": now}}, upsert=True)
 
