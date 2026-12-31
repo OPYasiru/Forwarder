@@ -129,7 +129,7 @@ DEFAULT_BOC_TEXT = (
     "Name: XXXX"
 )
 
-BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.** ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
+BANK_EXPIRED_NOTICE = "⏳ **Payment details expired.**\n ආයෙත් ඕනෙ නම් msg එකක් දාන්න."
 
 BANK_SELECT_TEXT = "🏦 **පහසු Bank එකක් select කරන්න:**"
 BANK_SELECT_BUTTONS = [
@@ -196,7 +196,7 @@ NIGHT_SLIP_FAIL_TEXT = (
 )
 
 ALREADY_VIP_REPLY = "ඔයා දැනටමත් VIP Channel එකේ ඉන්නවා bro 👑 Telegram chat list එකේ VIP Channels ටික check කරන්න."
-VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵\nපහළ Hub link එකෙන් Channels 7 ටම join requests දාන්න.."
+VIP_LINK_CONFIRMED_TEXT = "**Payment confirmed!** 💵\n“Too many attempts” ආවොත් ආයෙ click නොකර පැය කීපයක් ඉඳලා try කරන්න."
 PAYMENT_REMINDER_6H_TEXT = "Payment එක කරනවද.."
 
 # Single Channel (Rs. 500) Messages
